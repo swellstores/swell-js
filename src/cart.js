@@ -1,6 +1,7 @@
 import { cloneDeep } from './utils';
 import { cleanProductOptions } from './products';
 import { isCartQuantity } from './cart-summary';
+import { addLinkCoupon } from './coupon-link';
 
 export function requireCartResult(cart, { requireId = true } = {}) {
   if (cart === null) return null;
@@ -20,9 +21,15 @@ export function requireCartResult(cart, { requireId = true } = {}) {
 }
 
 function methods(api, options, observation) {
-  function changeState(cart, request) {
+  // isCart: the answer is the cart, not the order it became
+  function changeState(cart, request, isCart = true) {
     return cart.requestStateSync(async (scope) => {
-      const result = await request(scope);
+      let result = await request(scope);
+      if (isCart) {
+        result = await addLinkCoupon(options, result, (code) =>
+          api.request('put', '/cart/coupon', { code }),
+        );
+      }
       options.signal?.throwIfAborted();
       if (
         !result?.errors &&
@@ -61,7 +68,11 @@ function methods(api, options, observation) {
     cacheClear: false,
 
     requestStateChange(method, url, id, data) {
-      return changeState(this, () => api.request(method, url, id, data));
+      return changeState(
+        this,
+        () => api.request(method, url, id, data),
+        url !== '/cart/order',
+      );
     },
 
     nextRequest() {

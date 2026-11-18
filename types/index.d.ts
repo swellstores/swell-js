@@ -650,6 +650,20 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
     setCookie(value: string): void;
   };
 
+  events: {
+    /**
+     * Reports what the shopper looks at, for the store's own marketing: a
+     * product (`product_id`, `variant_id`), a category (`category_id`), a
+     * search (`query`) or anything else (`custom`, with a `name` and `data`),
+     * with the page's `url` (the current page by default).
+     * The store keeps it only when the shopper's consent allows marketing.
+     */
+    track(
+      type: 'product_viewed' | 'category_viewed' | 'searched' | 'custom',
+      data?: Record<string, unknown>,
+    ): Promise<{ success: boolean } | ErrorResponse>;
+  };
+
   consent: {
     /**
      * Records the shopper's consent for attribution. Call it from the
