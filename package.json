@@ -76,7 +76,7 @@
     "jest-fetch-mock": "^3.0.3",
     "lodash": "^4.17.21",
     "lodash-es": "^4.17.21",
-    "miniflare": "^4.20260730.0",
+    "miniflare": "4.20260426.0",
     "nodemon": "^3.1.0",
     "prettier": "^3.2.4",
     "qs": "6.16.0",

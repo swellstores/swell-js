@@ -20,7 +20,7 @@ const requests = [];
 const mf = new Miniflare({
   modules: true,
   script: output[0].code,
-  compatibilityDate: '2026-07-30',
+  compatibilityDate: '2026-04-26',
   outboundService(request) {
     requests.push(request);
     return Response.json({ results: [{ id: 'product' }], count: 1 });
