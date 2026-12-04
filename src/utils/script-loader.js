@@ -22,7 +22,7 @@ async function loadStripe() {
   }
 
   if (!window.Stripe) {
-    console.error('Warning: Stripe was not loaded');
+    throw new Error('Stripe was not loaded');
   }
 
   if (window.Stripe.StripeV3) {

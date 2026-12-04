@@ -23,3 +23,7 @@
 ### Deprecated
 
 - `swell.app`: app components are rendered by `@swell/apps-sdk/components`. The module warns once on `load()` and will be removed in the next major version.
+
+### Fixed
+
+- A payment script that fails to load, or doesn't load within 30 seconds, now fails the payment call with an error naming the script instead of leaving checkout waiting forever, and a later call loads it again. Stripe.js missing after its script loaded fails with `Stripe was not loaded` instead of a `TypeError`.

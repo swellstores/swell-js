@@ -17,6 +17,7 @@ import { camelize, decamelize, camelizeKeys, decamelizeKeys } from 'fast-case';
 /* global Buffer */
 
 const LOADING_SCRIPTS = {};
+const SCRIPT_LOAD_TIMEOUT = 30000;
 
 function arrayMerge(target, source, options) {
   const destination = target.slice();
@@ -306,7 +307,7 @@ function removeUrlParams() {
 async function loadScript(id, src, attributes = {}) {
   LOADING_SCRIPTS[id] =
     LOADING_SCRIPTS[id] ||
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.id = id;
       script.src = src;
@@ -315,15 +316,35 @@ async function loadScript(id, src, attributes = {}) {
       for (const [key, value] of Object.entries(attributes)) {
         script.setAttribute(key, value);
       }
-      script.addEventListener(
-        'load',
-        () => {
+
+      let settled = false;
+      // Settles once: a script that loads after its timeout must not clear
+      // the entry of a retry.
+      const settle = (error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        LOADING_SCRIPTS[id] = null;
+        if (error) {
+          // Remove the failed script, so a retry adds a fresh one
+          script.remove();
+          reject(error);
+        } else {
           resolve();
-          LOADING_SCRIPTS[id] = null;
-        },
-        {
-          once: true,
-        },
+        }
+      };
+
+      const timer = setTimeout(
+        () => settle(new Error(`Timed out loading script ${src}`)),
+        SCRIPT_LOAD_TIMEOUT,
+      );
+      script.addEventListener('load', () => settle(), { once: true });
+      script.addEventListener(
+        'error',
+        () => settle(new Error(`Failed to load script ${src}`)),
+        { once: true },
       );
       document.head.appendChild(script);
     });
