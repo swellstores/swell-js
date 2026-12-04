@@ -26,4 +26,4 @@
 
 ### Fixed
 
-- A payment script that fails to load, or doesn't load within 30 seconds, is reported with an error naming the script — through the payment method's `onError`, or `{ error }` from `authenticate()` — instead of leaving checkout waiting forever; a later call loads it again. Stripe.js missing after its script loaded is reported as `Stripe was not loaded` instead of a `TypeError`.
+- A payment script that fails to load, or doesn't load within 30 seconds, is reported with an error naming the script — through the payment method's `onError`, or `{ error }` from `authenticate()` — instead of leaving checkout waiting forever. A retry starts a new request after a load error. After a timeout, a retry waits for the original request if it is still pending. Stripe.js missing after its script loaded is reported as `Stripe was not loaded` instead of a `TypeError`.
