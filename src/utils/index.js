@@ -316,39 +316,42 @@ async function loadScript(id, src, attributes = {}) {
       for (const [key, value] of Object.entries(attributes)) {
         script.setAttribute(key, value);
       }
-
-      let settled = false;
-      // Settles once: a script that loads after its timeout must not clear
-      // the entry of a retry.
-      const settle = (error) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(timer);
-        LOADING_SCRIPTS[id] = null;
-        if (error) {
-          // Remove the failed script, so a retry adds a fresh one
-          script.remove();
-          reject(error);
-        } else {
+      script.addEventListener(
+        'load',
+        () => {
           resolve();
-        }
-      };
-
-      const timer = setTimeout(
-        () => settle(new Error(`Timed out loading script ${src}`)),
-        SCRIPT_LOAD_TIMEOUT,
+          LOADING_SCRIPTS[id] = null;
+        },
+        { once: true },
       );
-      script.addEventListener('load', () => settle(), { once: true });
       script.addEventListener(
         'error',
-        () => settle(new Error(`Failed to load script ${src}`)),
+        () => {
+          // Remove the failed script, so a retry adds a fresh one
+          script.remove();
+          LOADING_SCRIPTS[id] = null;
+          reject(new Error(`Failed to load script ${src}`));
+        },
         { once: true },
       );
       document.head.appendChild(script);
     });
-  return LOADING_SCRIPTS[id];
+
+  // A timeout fails only this call: the script keeps loading, and a retry
+  // waits for it instead of adding a second copy.
+  let timer;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Timed out loading script ${src}`)),
+      SCRIPT_LOAD_TIMEOUT,
+    );
+  });
+
+  try {
+    return await Promise.race([LOADING_SCRIPTS[id], timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function isLiveMode(mode) {

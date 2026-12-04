@@ -84,7 +84,7 @@ describe('utils/index', () => {
       expect(global.headScripts).toHaveLength(2);
     });
 
-    it('should reject when the script never loads', async () => {
+    it('should time out without adding a second copy on retry', async () => {
       jest.useFakeTimers();
       global.scriptEvent = null;
       const src = 'https://example.com/timeout.js';
@@ -92,6 +92,11 @@ describe('utils/index', () => {
       const loading = loadScript('timeout-script', src);
       jest.advanceTimersByTime(30000);
       await expect(loading).rejects.toThrow(src);
+
+      const retry = loadScript('timeout-script', src);
+      jest.advanceTimersByTime(30000);
+      await expect(retry).rejects.toThrow(src);
+      expect(global.headScripts).toHaveLength(1);
     });
 
     it('should reject when Stripe.js fails to load', async () => {
