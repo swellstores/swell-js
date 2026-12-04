@@ -133,7 +133,11 @@ function methods(api, opt) {
           return formatter.format(formatAmount);
         } else {
           // Otherwise return the currency symbol only, falling back to '$'
-          const symbol = get(formatter.formatToParts(0), '0.value', '$');
+          const symbol = get(
+            find(formatter.formatToParts(0), { type: 'currency' }),
+            'value',
+            '$',
+          );
           return symbol !== formatCode ? symbol : '';
         }
       } catch (err) {

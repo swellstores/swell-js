@@ -80,6 +80,17 @@ describe('locale', () => {
 
       expect(locale).toEqual(mockSettingState.store.locales[1]);
     });
+
+    it('should get store locale once settings load', async () => {
+      api.settings.state = null;
+      api.settings.localizedState = {};
+      fetch.mockResponseOnce(JSON.stringify(mockSettingState));
+
+      api.locale.get();
+      await api.settings.get();
+
+      expect(api.locale.get()).toEqual(mockSettingState.store.locales[0]);
+    });
   });
 
   describe('selected', () => {
