@@ -313,7 +313,7 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
     recover(input: string): Promise<CartCase[C]>;
 
     getSettings(): Promise<Settings>;
-    getShippingRates(): Promise<ShipmentRatingCase[C] | null>;
+    getShippingRates(): Promise<ShipmentRatingCase[C] | null | undefined>;
 
     addItem(
       input: Partial<CartItemCase[C]>,
