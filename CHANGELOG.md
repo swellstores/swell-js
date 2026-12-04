@@ -23,3 +23,8 @@
 ### Deprecated
 
 - `swell.app`: app components are rendered by `@swell/apps-sdk/components`. The module warns once on `load()` and will be removed in the next major version.
+
+### Fixed
+
+- `dist/swell.umd.min.js`, the package's `browser` entry, is minified again: about 140 KB instead of 410 KB.
+- `engines.node` is `>=18` instead of `>=16`: the library uses the global `fetch`, which Node 16 doesn't have.

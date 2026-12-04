@@ -1,0 +1,49 @@
+// Bundles a Worker that uses the built swell-js and runs it in workerd
+// (Miniflare) without Node.js compatibility, with the store API stubbed.
+import assert from 'node:assert/strict';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import commonjs from '@rollup/plugin-commonjs';
+import resolve from '@rollup/plugin-node-resolve';
+import { Miniflare } from 'miniflare';
+import { rollup } from 'rollup';
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+const bundle = await rollup({
+  input: join(here, 'worker.mjs'),
+  plugins: [resolve(), commonjs()],
+});
+const { output } = await bundle.generate({ format: 'es' });
+
+const requests = [];
+const mf = new Miniflare({
+  modules: true,
+  script: output[0].code,
+  compatibilityDate: '2026-07-30',
+  outboundService(request) {
+    requests.push(request);
+    return Response.json({ results: [{ id: 'product' }], count: 1 });
+  },
+});
+
+try {
+  const response = await mf.dispatchFetch('https://storefront.test/');
+  const body = await response.text();
+
+  assert.equal(response.status, 200, body);
+  assert.deepEqual(JSON.parse(body).results, [{ id: 'product' }]);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    requests[0].url,
+    'https://test.swell.store/api/products?limit=1',
+  );
+  assert.equal(
+    requests[0].headers.get('Authorization'),
+    `Basic ${btoa('pk_test')}`,
+  );
+
+  console.log('swell-js works in workerd');
+} finally {
+  await mf.dispose();
+}

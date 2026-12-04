@@ -3,7 +3,7 @@
   "version": "5.12.1",
   "description": "Swell JS library for client-side stores",
   "engines": {
-    "node": ">=16"
+    "node": ">=18"
   },
   "repository": {
     "type": "git",
@@ -52,6 +52,7 @@
     "@rollup/plugin-commonjs": "25.0.7",
     "@rollup/plugin-node-resolve": "15.2.3",
     "@rollup/plugin-replace": "5.0.5",
+    "@rollup/plugin-terser": "^1.1.0",
     "@stripe/stripe-js": "^3.1.0",
     "@types/applepayjs": "^14.0.9",
     "@types/braintree-web": "^3.96.17",
@@ -75,6 +76,7 @@
     "jest-fetch-mock": "^3.0.3",
     "lodash": "^4.17.21",
     "lodash-es": "^4.17.21",
+    "miniflare": "^4.20260730.0",
     "nodemon": "^3.1.0",
     "prettier": "^3.2.4",
     "qs": "6.16.0",
@@ -100,6 +102,7 @@
     "test:watch": "jest --config=jest.config.json --watch",
     "build:types": "node scripts/build-types-cjs.mjs",
     "test:types": "node scripts/build-types-cjs.mjs --check && node test/types/check.mjs",
+    "test:worker": "node test/worker/check.mjs",
     "test:page": "webpack-dev-server --open --config test/page/webpack.config.cjs",
     "watch": "nodemon --watch src --exec 'npm run build'",
     "prebuild": "rimraf dist",
