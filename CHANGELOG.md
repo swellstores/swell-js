@@ -23,3 +23,8 @@
 ### Deprecated
 
 - `swell.app`: app components are rendered by `@swell/apps-sdk/components`. The module warns once on `load()` and will be removed in the next major version.
+
+### Fixed
+
+- Types: `products.get()` resolves `Product | null`; a product that does not exist comes back as `null`.
+- Types: `cart.getShippingRates()` resolves the cart's `ShipmentRating` instead of the cart, or `null` when the cart cannot be rated yet, for example without a shipping country.
