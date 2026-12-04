@@ -49,6 +49,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
 
   const api = {};
   const attribution = consent(api, options);
+  let sessionWarned = false;
 
   Object.assign(api, {
     version: '__VERSION__',
@@ -246,7 +247,24 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
     const responseSession = response.headers.get('X-Session');
 
     if (typeof responseSession === 'string' && session !== responseSession) {
+      // The session from init() is sent instead of the cookie: follow it
+      // unless the request sent another one or init() replaced it since
+      if (options.session && options.session === session) {
+        options.session = responseSession;
+      }
+
       allOptions.setCookie('swell-session', responseSession);
+
+      if (
+        !sessionWarned &&
+        allOptions.setCookie === setCookie &&
+        utils.isServer()
+      ) {
+        sessionWarned = true;
+        console.warn(
+          'swell-js: the session token from the API is not saved: the default setCookie does nothing outside a browser. Requests without the token start a new session and cart. Pass cookie handlers: swell.create(store, key, { getCookie, setCookie })',
+        );
+      }
     }
 
     // Response could be text, json, or empty

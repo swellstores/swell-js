@@ -217,6 +217,51 @@ describe('api', () => {
       expect(setCookieSpy).toHaveBeenCalledWith('swell-session', 'new-session');
     });
 
+    it('should send the new token of the session from init', async () => {
+      const client = api.create('test', 'pk_test', {
+        session: 'old-session',
+        setCookie: () => {},
+      });
+
+      fetch.mockResponseOnce(JSON.stringify({}), {
+        headers: { 'X-Session': 'new-session' },
+      });
+      fetch.mockResponseOnce(JSON.stringify({}), {
+        headers: { 'X-Session': 'new-other-session' },
+      });
+
+      await client.request('get', '/test');
+      await client.request('get', '/test', undefined, undefined, {
+        session: 'other-session',
+      });
+      await client.request('get', '/test');
+
+      expect(fetch.mock.calls[2][1].headers).toHaveProperty(
+        'X-Session',
+        'new-session',
+      );
+    });
+
+    it('should warn once per instance when the default setCookie drops a new session on the server', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      fetch.mockResponse(JSON.stringify({}), {
+        headers: { 'X-Session': 'new-session' },
+      });
+
+      const client = api.create('test', 'pk_test');
+      await client.request('get', '/test');
+      await client.request('get', '/test');
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      await api.create('test', 'pk_test').request('get', '/test');
+      expect(warn).toHaveBeenCalledTimes(2);
+
+      await api
+        .create('test', 'pk_test', { setCookie: () => {} })
+        .request('get', '/test');
+      expect(warn).toHaveBeenCalledTimes(2);
+    });
+
     it('should send the currency cookie as X-Currency', async () => {
       const cookies = { 'swell-currency': 'EUR' };
       api.init('test', 'pk_test', { getCookie: (name) => cookies[name] });
