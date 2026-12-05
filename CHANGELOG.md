@@ -26,5 +26,7 @@
 
 ### Fixed
 
+- `currency.format()` without an amount returns the currency symbol in locales that put it after the number, such as `de-DE`, instead of `0`.
+- `locale.get()` called before store settings load no longer keeps an empty locale after they load.
 - `dist/swell.umd.min.js`, the package's `browser` entry, is minified again: about 140 KB instead of 410 KB.
 - `engines.node` is `>=18` instead of `>=16`: the library uses the global `fetch`, which Node 16 doesn't have.
