@@ -1,6 +1,7 @@
 import replacePlugin from '@rollup/plugin-replace';
 import resolve from '@rollup/plugin-node-resolve';
 import commonjs from '@rollup/plugin-commonjs';
+import terser from '@rollup/plugin-terser';
 import nodePolyfills from 'rollup-plugin-polyfill-node';
 import filesize from 'rollup-plugin-filesize';
 import fs from 'node:fs';
@@ -93,6 +94,7 @@ export default [
       nodePolyfills(),
       resolve(),
       commonjs(),
+      terser(),
       filesize(),
     ],
   },

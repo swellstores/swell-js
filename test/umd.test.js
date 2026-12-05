@@ -1,5 +1,8 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
+
 const SWELL_STORE_ID = 'test';
 const SWELL_PUBLIC_KEY = '...';
 
@@ -21,5 +24,12 @@ describe('swell-js umd', () => {
     expect(
       swell.utils.stringifyQuery({ a: '1', b: [2, 3], c: { d: true } }),
     ).toStrictEqual('a=1&b%5B0%5D=2&b%5B1%5D=3&c%5Bd%5D=true');
+  });
+
+  it('should be minified', () => {
+    const size = (file) =>
+      fs.statSync(path.join(__dirname, '../dist', file)).size;
+
+    expect(size('swell.umd.min.js')).toBeLessThan(size('swell.cjs') / 2);
   });
 });
