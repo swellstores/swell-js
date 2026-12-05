@@ -5,6 +5,8 @@ import type {
   ConsentCamel,
   Product,
   PublicConfig,
+  ShipmentRating,
+  ShipmentService,
   SwellClient,
 } from 'swell-js';
 
@@ -15,6 +17,18 @@ export const product: Product | null = null;
 export const cart: Cart | null = null;
 export const price: string = swell.currency.format(10);
 export const removed: Promise<object> = client.functions.delete('app', 'fn');
+
+// @ts-expect-error A missing product resolves to null.
+export const found: Promise<Product> = client.products.get('id');
+export const services: Promise<ShipmentService[] | undefined> = client.cart
+  .getShippingRates()
+  .then((rating) => rating?.services);
+// @ts-expect-error A cart without a shipping country or shippable items has a null rating.
+export const rated: Promise<ShipmentRating | undefined> =
+  client.cart.getShippingRates();
+// @ts-expect-error A cart response may omit the rating.
+export const rating: Promise<ShipmentRating | null> =
+  client.cart.getShippingRates();
 
 const config: PublicConfig = {
   storeId: 'store',
@@ -53,3 +67,6 @@ export const saleOfData: Promise<boolean> = camelClient.consent
   .then((result) => result.effective.saleOfData && result.saleOfData !== null);
 // @ts-expect-error A camelCase client gets saleOfData back.
 void camelClient.consent.set().then((result) => result.sale_of_data);
+export const taxCode: Promise<string | undefined> = camelClient.cart
+  .getShippingRates()
+  .then((rating) => rating?.services?.[0]?.taxCode);

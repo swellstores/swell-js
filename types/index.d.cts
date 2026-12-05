@@ -200,6 +200,7 @@ declare namespace swell {
   export type Refund = import('./index.js', { with: { 'resolution-mode': 'import' } }).Refund;
   export type RefundCamel = import('./index.js', { with: { 'resolution-mode': 'import' } }).RefundCamel;
   export type Settings = import('./index.js', { with: { 'resolution-mode': 'import' } }).Settings;
+  export type ShipmentRatingCase = import('./index.js', { with: { 'resolution-mode': 'import' } }).ShipmentRatingCase;
   export type ShipmentRating = import('./index.js', { with: { 'resolution-mode': 'import' } }).ShipmentRating;
   export type ShipmentService = import('./index.js', { with: { 'resolution-mode': 'import' } }).ShipmentService;
   export type ShipmentRatingCamel = import('./index.js', { with: { 'resolution-mode': 'import' } }).ShipmentRatingCamel;

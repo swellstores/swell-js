@@ -48,6 +48,7 @@ import type {
 } from './payment/index.js';
 
 import type { Settings } from './settings/index.js';
+import type { ShipmentRatingCase } from './shipment_rating/index.js';
 import type { SubscriptionCase } from './subscription/index.js';
 import type { MakeCase } from './utils.js';
 
@@ -312,7 +313,7 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
     recover(input: string): Promise<CartCase[C]>;
 
     getSettings(): Promise<Settings>;
-    getShippingRates(): Promise<CartCase[C]>;
+    getShippingRates(): Promise<ShipmentRatingCase[C] | null | undefined>;
 
     addItem(
       input: Partial<CartItemCase[C]>,
@@ -451,7 +452,7 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
       options?: object,
     ): Promise<object[]>;
 
-    get(id: string, query?: ProductQuery): Promise<ProductCase[C]>;
+    get(id: string, query?: ProductQuery): Promise<ProductCase[C] | null>;
     list(query?: ProductQuery): Promise<ResultsResponseCase<ProductCase[C]>[C]>;
     priceRange(product: FlexibleProductInputCase[C]): PriceRange;
 
