@@ -30,3 +30,5 @@
 - `locale.get()` called before store settings load no longer keeps an empty locale after they load.
 - `dist/swell.umd.min.js`, the package's `browser` entry, is minified again: about 140 KB instead of 410 KB.
 - `engines.node` is `>=18` instead of `>=16`: the library uses the global `fetch`, which Node 16 doesn't have.
+- A `session` passed to `swell.create()` or `init()` is replaced by the new token when the API returns one for it, so the next request no longer sends the old session.
+- Outside a browser, with the default `setCookie`, the client warns once when the API returns a session token it can't save, instead of dropping it silently: requests without the token start a new session and cart. Pass `getCookie` and `setCookie` to `swell.create()` to keep it.

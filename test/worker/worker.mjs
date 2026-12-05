@@ -3,8 +3,13 @@ import swell from '../../dist/index.mjs';
 
 export default {
   async fetch() {
-    const client = swell.create('test', 'pk_test');
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args.join(' '));
 
-    return Response.json(await client.products.list({ limit: 1 }));
+    const client = swell.create('test', 'pk_test', { session: 'session-1' });
+    const products = await client.products.list({ limit: 1 });
+    await client.session.get();
+
+    return Response.json({ products, warnings });
   },
 };
