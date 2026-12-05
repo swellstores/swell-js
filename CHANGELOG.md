@@ -23,3 +23,8 @@
 ### Deprecated
 
 - `swell.app`: app components are rendered by `@swell/apps-sdk/components`. The module warns once on `load()` and will be removed in the next major version.
+
+### Fixed
+
+- `currency.format()` without an amount returns the currency symbol in locales that put it after the number, such as `de-DE`, instead of `0`.
+- `locale.get()` called before store settings load no longer keeps an empty locale after they load.
