@@ -1,9 +1,11 @@
 import { loadScript, vaultRequest } from './index';
+import loadScripts from './script-loader';
 
 describe('utils/index', () => {
   describe('#loadScript', () => {
     beforeEach(() => {
-      // Mock document
+      // Mock document: a script fires `global.scriptEvent` after 100 ms
+      global.scriptEvent = 'load';
       global.headScripts = [];
       global.document = {
         head: {
@@ -12,17 +14,25 @@ describe('utils/index', () => {
         createElement: (_tag) => {
           const script = {
             addEventListener(eventName, handler) {
-              if (eventName === 'load') {
+              if (eventName === global.scriptEvent) {
                 setTimeout(handler, 100);
               }
             },
             setAttribute(key, value) {
               script[key] = value;
             },
+            remove() {
+              script.removed = true;
+            },
           };
           return script;
         },
       };
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      delete global.window;
     });
 
     it('should load script without attributes', async () => {
@@ -60,6 +70,48 @@ describe('utils/index', () => {
         'data-partner-attribution-id',
         'SwellCommerce_SP',
       );
+    });
+
+    it('should reject on a load error and load again on retry', async () => {
+      const src = 'https://example.com/error.js';
+
+      global.scriptEvent = 'error';
+      await expect(loadScript('error-script', src)).rejects.toThrow(src);
+      expect(global.headScripts[0].removed).toBe(true);
+
+      global.scriptEvent = 'load';
+      await loadScript('error-script', src);
+      expect(global.headScripts).toHaveLength(2);
+    });
+
+    it('should time out without adding a second copy on retry', async () => {
+      jest.useFakeTimers();
+      global.scriptEvent = null;
+      const src = 'https://example.com/timeout.js';
+
+      const loading = loadScript('timeout-script', src);
+      jest.advanceTimersByTime(30000);
+      await expect(loading).rejects.toThrow(src);
+
+      const retry = loadScript('timeout-script', src);
+      jest.advanceTimersByTime(30000);
+      await expect(retry).rejects.toThrow(src);
+      expect(global.headScripts).toHaveLength(1);
+    });
+
+    it('should reject when Stripe.js fails to load', async () => {
+      global.window = {};
+      global.scriptEvent = 'error';
+
+      await expect(loadScripts(['stripe-js'])).rejects.toThrow(
+        'https://js.stripe.com/v3/',
+      );
+    });
+
+    it('should reject when Stripe.js loads without window.Stripe', async () => {
+      global.window = {};
+
+      await expect(loadScripts(['stripe-js'])).rejects.toThrow('not loaded');
     });
   });
 

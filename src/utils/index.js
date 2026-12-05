@@ -17,6 +17,7 @@ import { camelize, decamelize, camelizeKeys, decamelizeKeys } from 'fast-case';
 /* global Buffer */
 
 const LOADING_SCRIPTS = {};
+const SCRIPT_LOAD_TIMEOUT = 30000;
 
 function arrayMerge(target, source, options) {
   const destination = target.slice();
@@ -306,7 +307,7 @@ function removeUrlParams() {
 async function loadScript(id, src, attributes = {}) {
   LOADING_SCRIPTS[id] =
     LOADING_SCRIPTS[id] ||
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.id = id;
       script.src = src;
@@ -321,13 +322,36 @@ async function loadScript(id, src, attributes = {}) {
           resolve();
           LOADING_SCRIPTS[id] = null;
         },
-        {
-          once: true,
+        { once: true },
+      );
+      script.addEventListener(
+        'error',
+        () => {
+          // Remove the failed script, so a retry adds a fresh one
+          script.remove();
+          LOADING_SCRIPTS[id] = null;
+          reject(new Error(`Failed to load script ${src}`));
         },
+        { once: true },
       );
       document.head.appendChild(script);
     });
-  return LOADING_SCRIPTS[id];
+
+  // A timeout fails only this call: the script keeps loading, and a retry
+  // waits for it instead of adding a second copy.
+  let timer;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Timed out loading script ${src}`)),
+      SCRIPT_LOAD_TIMEOUT,
+    );
+  });
+
+  try {
+    return await Promise.race([LOADING_SCRIPTS[id], timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function isLiveMode(mode) {
