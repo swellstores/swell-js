@@ -31,14 +31,24 @@ function methods(api, opt) {
         this.code = this.selected();
       }
       if (!this.state) {
-        this.state = this.set(this.code);
+        return this.set(this.code);
       }
       return this.state;
     },
 
     set(code) {
       this.code = code;
-      this.state = find(this.list(), { code }) || {};
+
+      const list = this.list();
+
+      // Until settings load, the list is a pending Promise: cache nothing
+      if (list && typeof list.then === 'function') {
+        list.catch(() => {}); // callers that await settings report the error
+        this.state = null;
+        return {};
+      }
+
+      this.state = find(list, { code }) || {};
       return this.state;
     },
   };

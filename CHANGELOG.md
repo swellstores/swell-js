@@ -26,4 +26,10 @@
 
 ### Fixed
 
+- `currency.format()` without an amount returns the currency symbol in locales that put it after the number, such as `de-DE`, instead of `0`.
+- `locale.get()` called before store settings load no longer keeps an empty locale after they load.
+- `dist/swell.umd.min.js`, the package's `browser` entry, is minified again: about 140 KB instead of 410 KB.
+- `engines.node` is `>=18` instead of `>=16`: the library uses the global `fetch`, which Node 16 doesn't have.
+- A `session` passed to `swell.create()` or `init()` is replaced by the new token when the API returns one for it, so the next request no longer sends the old session.
+- Outside a browser, with the default `setCookie`, the client warns once when the API returns a session token it can't save, instead of dropping it silently: requests without the token start a new session and cart. Pass `getCookie` and `setCookie` to `swell.create()` to keep it.
 - A payment script that fails to load, or doesn't load within 30 seconds, is reported with an error naming the script — through the payment method's `onError`, or `{ error }` from `authenticate()` — instead of leaving checkout waiting forever. A retry starts a new request after a load error. After a timeout, a retry waits for the original request if it is still pending. Stripe.js missing after its script loaded is reported as `Stripe was not loaded` instead of a `TypeError`.

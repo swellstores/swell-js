@@ -346,6 +346,15 @@ describe('currency', () => {
       expect(symbol).toEqual('€');
     });
 
+    it('should get currency symbol without value when the locale puts it last', () => {
+      const symbol = api.currency.format(undefined, {
+        code: 'EUR',
+        locale: 'de-DE',
+      });
+
+      expect(symbol).toEqual('€');
+    });
+
     it('should default to USD format when state is empty', async () => {
       api.currency.code = null;
       api.currency.state = null;
