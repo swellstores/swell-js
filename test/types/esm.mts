@@ -35,7 +35,10 @@ const config: PublicConfig = {
   publicKey: 'pk_test',
   headers: { 'Swell-Storefront-Id': 'storefront' },
   locale: 'en-US',
+  attribution: 'wait',
 };
+// @ts-expect-error attribution is 'auto', 'wait' or 'off'.
+swell.init('store', 'pk_test', { attribution: false });
 swell.create(config.storeId, config.publicKey, {
   ...config,
   setCookie(_name, _value, options) {

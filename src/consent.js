@@ -1,10 +1,10 @@
-import { isServer } from './utils';
+import { base64Encode, isServer } from './utils';
 
 const PURPOSES = ['analytics', 'marketing', 'sale_of_data'];
 
-// The click ids and ad cookies Swell records, as the storefront gateway reads
-// them. Click ids in lowercase: the gateway reads them in any case.
-const CLICK_ID_PARAMS = new Set([
+// The click ids the gateway records, by the name each platform uses. A URL
+// may carry them in any case.
+const CLICK_IDS = [
   'ttclid',
   'fbclid',
   'gclid',
@@ -12,11 +12,18 @@ const CLICK_ID_PARAMS = new Set([
   'wbraid',
   'msclkid',
   'epik',
-  'sccid',
+  'ScCid',
   'rdt_cid',
   'twclid',
   'li_fat_id',
-]);
+];
+const CLICK_ID_BY_LOWER = new Map(
+  CLICK_IDS.map((name) => [name.toLowerCase(), name]),
+);
+// The UTM tags the gateway records, `utm_<field>` in any case
+const UTM_PREFIX = 'utm_';
+const UTM_FIELDS = ['source', 'medium', 'campaign', 'content', 'term'];
+// The ad platforms' cookies the gateway records
 const AD_COOKIES = [
   '_ttp',
   '_fbp',
@@ -28,35 +35,39 @@ const AD_COOKIES = [
   '_gcl_gb',
   '_uetmsclkid',
 ];
+// The gateway skips longer values: so does swell-js, it never sends them
+const MAX_VALUE_LENGTH = 2048;
 
-// The store's API host, `<store>.swell.store`
-const SWELL_API_DOMAIN = '.swell.store';
+// The domain of the store's API host, `<store>.swell.store`, and of the
+// storefronts Swell serves, `<store>--<storefront>.swell.store`
+const SWELL_DOMAIN = '.swell.store';
 
+// The visitor cookie. swell-js keeps a store's own, `swell-visitor-<store>`,
+// on a headless storefront. `swell-visitor` is the gateway's cookie on the
+// pages it serves, and the one swell-js 5.11 and 5.12 kept on headless
+// storefronts for any store of the page.
 const VISITOR_COOKIE = 'swell-visitor';
-// What the tab keeps of an API host, in `sessionStorage` under
-// `swell-consent-<flag>:<API origin>`:
-// - `direct`: the storefront's origin isn't Swell's, the calls go to the host;
-// - `off`: the store records no attribution, no landing is sent.
-const TAB_KEY_PREFIX = 'swell-consent-';
-// The code of Swell's refusal of a call that the storefront's proxy forwarded
-const ORIGIN_REQUIRED = 'storefront_origin_required';
 const VISITOR_MAX_AGE = 90 * 24 * 60 * 60; // s
 
-// The landings recorded from this page, by any client
-const recordedLandings = new Set();
+// The store's rule, kept for the browser tab in `sessionStorage` under
+// `swell-attribution:<API origin>:<public key>`: the key tells the store and
+// its environment apart. Kept a short while, so that a change in the
+// dashboard takes effect without a new deploy of the storefront.
+const RULE_KEY_PREFIX = 'swell-attribution:';
+const RULE_TTL = 5 * 60 * 1000; // ms
+
+const MODES = new Set(['auto', 'wait', 'off']);
+const ALL = { analytics: true, marketing: true };
+
+// The landings whose automatic step has started, by any client of the page
+const startedLandings = new Set();
+// The permissions each landing was sent with, by any client of the page
+const sentLandings = new Map();
 
 /**
- * The page the shopper landed on, which the consent call sends along: the
- * first URL of this document and its referrer. Read when needed, so nothing
- * is kept before the shopper answers.
- *
- * @returns {{url: string, referrer: string} | undefined}
+ * @returns {string} the first URL of this document: the shopper's landing
  */
-function getLanding() {
-  if (isServer()) {
-    return undefined;
-  }
-
+function getLandingUrl() {
   let url = window.location.href;
 
   try {
@@ -68,26 +79,143 @@ function getLanding() {
     // Navigation timing is not available
   }
 
-  return { url, referrer: window.document.referrer || '' };
+  return url;
 }
 
 /**
+ * The click ids and UTM tags of a landing URL, as the gateway reads them:
+ * names in any case, the first value that is neither empty nor too long.
+ *
  * @param {string} url
- * @returns {boolean} whether the URL has a click id or a UTM tag
+ * @returns {{
+ *   url: string,
+ *   page: URL,
+ *   clickIds: Map<string, string>,
+ *   utm: Map<string, string>,
+ * } | null} null for a page that isn't an ad landing
  */
-function hasLandingSignal(url) {
+function readLanding(url) {
+  let page;
+
   try {
-    for (const name of new URL(url).searchParams.keys()) {
-      const lower = name.toLowerCase();
-      if (CLICK_ID_PARAMS.has(lower) || lower.startsWith('utm_')) {
-        return true;
-      }
-    }
+    page = new URL(url);
   } catch {
-    // Not a URL
+    return null;
   }
 
-  return false;
+  const clickIds = new Map();
+  const utm = new Map();
+
+  for (const [name, value] of page.searchParams) {
+    if (!value || value.length > MAX_VALUE_LENGTH) {
+      continue;
+    }
+
+    const lower = name.toLowerCase();
+    const clickId = CLICK_ID_BY_LOWER.get(lower);
+    const field = lower.startsWith(UTM_PREFIX)
+      ? lower.slice(UTM_PREFIX.length)
+      : null;
+
+    if (clickId && !clickIds.has(clickId)) {
+      clickIds.set(clickId, value);
+    } else if (UTM_FIELDS.includes(field) && !utm.has(field)) {
+      utm.set(field, value);
+    }
+  }
+
+  return clickIds.size || utm.size ? { url, page, clickIds, utm } : null;
+}
+
+/**
+ * @param {string} host the landing's host
+ * @returns {string} the origin and path of the page the shopper came from,
+ *   when it's another site's
+ */
+function getReferrer(host) {
+  try {
+    const url = new URL(window.document.referrer);
+
+    if (['http:', 'https:'].includes(url.protocol) && url.host !== host) {
+      return `${url.origin}${url.pathname}`;
+    }
+  } catch {
+    // No referrer
+  }
+
+  return '';
+}
+
+/**
+ * The landing as the permissions allow it, built before anything is
+ * serialized: no other query parameter, no fragment and no referrer query
+ * ever goes, whatever the shopper allowed.
+ * - `analytics`: the landing's path and UTM tags, the origin and path of an
+ *   external referrer, and the names of the click ids;
+ * - `marketing`: the values of the click ids.
+ *
+ * @param {NonNullable<ReturnType<typeof readLanding>>} landing
+ * @param {{analytics?: boolean, marketing?: boolean}} effective
+ * @returns {{url: string, referrer: string, click_ids?: string[]} | null}
+ *   null when the permissions allow nothing of the landing
+ */
+function getLandingSummary(landing, { analytics, marketing }) {
+  const clickIds = marketing ? [...landing.clickIds] : [];
+
+  if (!analytics && !clickIds.length) {
+    return null;
+  }
+
+  const { page } = landing;
+  const query = new URLSearchParams();
+
+  if (analytics) {
+    for (const field of UTM_FIELDS) {
+      if (landing.utm.has(field)) {
+        query.append(`${UTM_PREFIX}${field}`, landing.utm.get(field));
+      }
+    }
+  }
+
+  for (const [name, value] of clickIds) {
+    query.append(name, value);
+  }
+
+  const search = query.toString();
+  const summary = {
+    url: `${page.origin}${analytics ? page.pathname : '/'}${
+      search ? `?${search}` : ''
+    }`,
+    referrer: analytics ? getReferrer(page.host) : '',
+  };
+
+  if (analytics && landing.clickIds.size) {
+    summary.click_ids = [...landing.clickIds.keys()];
+  }
+
+  return summary;
+}
+
+/**
+ * @param {string} key the landing's key
+ * @param {{analytics?: boolean, marketing?: boolean}} effective
+ * @returns {boolean} whether the landing went with these permissions, or
+ *   with more
+ */
+function isLandingSent(key, { analytics, marketing }) {
+  return (sentLandings.get(key) || []).some(
+    (sent) => (sent.analytics || !analytics) && (sent.marketing || !marketing),
+  );
+}
+
+/**
+ * @param {string} key the landing's key
+ * @param {{analytics?: boolean, marketing?: boolean}} effective
+ */
+function markLandingSent(key, { analytics, marketing }) {
+  const levels = sentLandings.get(key) || [];
+  levels.push({ analytics: Boolean(analytics), marketing: Boolean(marketing) });
+  sentLandings.set(key, levels);
 }
 
 /**
@@ -104,47 +232,67 @@ function isConsentAnswer(result) {
 }
 
 /**
- * Whether the storefront's origin answered a consent call, but not for
- * Swell: not found, a page that is no answer of Swell's, or Swell's refusal
- * of a call its proxy forwarded, which has its own code. A network failure, a
- * rate limit or a server error says nothing of the origin, whatever the code.
- *
- * @param {Error & {status?: number, code?: string}} err
- * @returns {boolean}
+ * @param {unknown} value the gateway's answer, or what the tab kept of it
+ * @returns {{capture: boolean, rule: 'opt_in' | 'opt_out' | null, route: 'origin' | 'direct'} | null}
  */
-function isNotSwellOrigin(err) {
-  if (err.status === 429 || err.status >= 500) {
-    return false;
+function readRule(value) {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    typeof value.capture !== 'boolean'
+  ) {
+    return null;
   }
 
-  return (
-    err.code === 'not_swell' ||
-    err.code === ORIGIN_REQUIRED ||
-    err.status === 404 ||
-    err.status === 405
-  );
+  return {
+    capture: value.capture,
+    rule: ['opt_in', 'opt_out'].includes(value.rule) ? value.rule : null,
+    route: value.route === 'origin' ? 'origin' : 'direct',
+  };
 }
 
 /**
- * Consent calls. Swell records the shopper's consent, and the ad landing,
- * where it sees the storefront's own cookies: on the storefront's origin,
- * whose pages and `/api` Swell serves. A headless storefront serves its
- * pages itself: its origin doesn't answer, so the calls go straight to the
- * store's API host instead, with the page's ad cookies, and the visitor
- * cookie is set here.
+ * @param {unknown} value the `attribution` option of init()
+ * @returns {'auto' | 'wait' | 'off'} `auto` by default. A value swell-js
+ *   doesn't know turns attribution off: it sends the least.
+ */
+function getMode(value) {
+  if (value === undefined || value === null) {
+    return 'auto';
+  }
+
+  return MODES.has(value) ? value : 'off';
+}
+
+/**
+ * Attribution: the shopper's consent and the ad landing.
+ *
+ * Where the calls go is decided before anything is sent:
+ * - `own`, `proxy`: the API is on the page's origin, or on a host that isn't
+ *   Swell's, the storefront's proxy. The calls go to the page's origin, and
+ *   only from `consent.set()`.
+ * - `origin`: a page Swell serves, on `*.swell.store`, or on a custom domain
+ *   the store's rule names. The calls go to the page's origin with its
+ *   cookies: Swell serves the page and sees them.
+ * - `direct`: a headless storefront. The calls go to the store's API host,
+ *   without cookies; swell-js sends the ad cookies the shopper allows and
+ *   keeps the visitor cookie.
+ * Until the store's rule answers, a page outside `*.swell.store` with the
+ * API on it has no route yet.
+ *
+ * Nothing of an ad landing leaves the browser before the store's rule and
+ * the shopper's known choice allow it.
  */
 function methods(api, options) {
   // Calls run one after another. Consent tools fire several events for one
   // answer, and the first call may set the visitor cookie that the next one
   // has to send: in parallel, each would start a visitor of its own.
   let queue = Promise.resolve();
-  // Whether the storefront's origin answered, but not for Swell: then the
-  // calls go to the API host. Kept for the browser tab, so that each page of
-  // a headless storefront doesn't ask its origin again.
-  let direct = false;
-  // Whether the store records no attribution: then no landing is sent. Kept
-  // for the browser tab too.
-  let off = false;
+  // What the client knows of the page since its last init()
+  let current = null;
+  // The explicit answers on this page. One stops the automatic step: the
+  // answer's own call sends the landing it allows.
+  let answers = 0;
 
   function enqueue(call) {
     const result = queue.then(call);
@@ -153,195 +301,454 @@ function methods(api, options) {
     return result;
   }
 
-  function getApiOrigin() {
+  /**
+   * @param {string} name
+   * @returns {string | undefined}
+   */
+  function readCookie(name) {
     try {
-      return new URL(options.url).origin;
+      return options.getCookie(name) || undefined;
+    } catch {
+      // The page's cookie adapter can't read here
+      return undefined;
+    }
+  }
+
+  function getVisitorCookie(page) {
+    return `${VISITOR_COOKIE}-${page.store}`;
+  }
+
+  /**
+   * The cookie swell-js sends as X-Visitor on a headless storefront
+   *
+   * @param {object} page
+   * @param {string} token
+   */
+  function writeVisitor(page, token) {
+    try {
+      options.setCookie(getVisitorCookie(page), token, {
+        path: '/',
+        'max-age': VISITOR_MAX_AGE,
+        samesite: 'lax',
+        ...(window.location.protocol === 'https:' ? { secure: true } : {}),
+      });
+    } catch {
+      // The page's cookie adapter can't write here
+    }
+  }
+
+  function getApiOrigin(page) {
+    try {
+      return new URL(page.url).origin;
+    } catch {
+      return null;
+    }
+  }
+
+  function getLandingKey(page) {
+    return `${page.url} ${page.key} ${page.landing.url}`;
+  }
+
+  /**
+   * @param {object} page
+   * @returns {'server' | 'own' | 'proxy' | 'origin' | 'direct' | null} null
+   *   until the store's rule tells
+   */
+  function getRoute(page) {
+    if (isServer()) {
+      return 'server';
+    }
+
+    const apiOrigin = getApiOrigin(page);
+
+    if (!apiOrigin || apiOrigin === window.location?.origin) {
+      return 'own';
+    }
+
+    if (!new URL(apiOrigin).hostname.endsWith(SWELL_DOMAIN)) {
+      return 'proxy';
+    }
+
+    try {
+      if (new URL(window.location.href).hostname.endsWith(SWELL_DOMAIN)) {
+        return 'origin';
+      }
+    } catch {
+      // Not a page URL
+    }
+
+    // Without the rule's answer, the calls go to the API host
+    if (page.mode === 'off' || page.ruleFailed) {
+      return 'direct';
+    }
+
+    return page.rule ? page.rule.route : null;
+  }
+
+  function getRuleKey(page) {
+    return `${RULE_KEY_PREFIX}${getApiOrigin(page)}:${page.key}`;
+  }
+
+  function readKeptRule(page) {
+    try {
+      const kept = JSON.parse(
+        window.sessionStorage.getItem(getRuleKey(page)) || 'null',
+      );
+      const age = Date.now() - kept?.at;
+      return age >= 0 && age < RULE_TTL ? readRule(kept) : null;
     } catch {
       return null;
     }
   }
 
   /**
-   * @returns {boolean} whether the calls may go straight to the store's API
-   *   host: it's another origin than the page's, and Swell's own. A `url` of
-   *   the storefront's server would forward the calls, with its IP and
-   *   country for the shopper's.
-   */
-  function canCallDirect() {
-    const origin = getApiOrigin();
-
-    return (
-      Boolean(origin) &&
-      origin !== window.location.origin &&
-      new URL(origin).hostname.endsWith(SWELL_API_DOMAIN)
-    );
-  }
-
-  /**
-   * @returns {boolean} whether the page is on Swell's own domain, whose
-   *   origin Swell serves: an answer that seems not to be Swell's there is a
-   *   failure, such as a body cut off, not a headless storefront
-   */
-  function isSwellPage() {
-    try {
-      return new URL(window.location.href).hostname.endsWith(SWELL_API_DOMAIN);
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * @param {'direct' | 'off'} flag
-   * @returns {boolean} whether the tab keeps the flag for the API host
-   */
-  function readTab(flag) {
-    try {
-      return (
-        window.sessionStorage.getItem(
-          `${TAB_KEY_PREFIX}${flag}:${getApiOrigin()}`,
-        ) === '1'
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Keeps a flag for the API host a call went to. The client may have been
-   * initialized for another store since: then only the tab keeps it.
+   * Keeps the store's answer for the page, and for the tab's next pages.
+   * Off, swell-js keeps nothing.
    *
-   * @param {'direct' | 'off'} flag
-   * @param {string} origin the API host of the call
+   * @param {object} page
+   * @param {NonNullable<ReturnType<typeof readRule>>} rule
    */
-  function keepFlag(flag, origin) {
-    if (origin === getApiOrigin()) {
-      if (flag === 'direct') {
-        direct = true;
-      } else {
-        off = true;
-      }
+  function keepRule(page, rule) {
+    if (page.mode === 'off') {
+      return;
+    }
+
+    page.rule = rule;
+
+    // The client may have been initialized again for the same store since
+    if (
+      current !== page &&
+      current?.mode !== 'off' &&
+      current?.url === page.url &&
+      current?.key === page.key
+    ) {
+      current.rule = rule;
     }
 
     try {
-      window.sessionStorage.setItem(`${TAB_KEY_PREFIX}${flag}:${origin}`, '1');
+      window.sessionStorage.setItem(
+        getRuleKey(page),
+        JSON.stringify({ ...rule, at: Date.now() }),
+      );
     } catch {
       // Storage is not available: the next page asks again
     }
   }
 
-  async function callOrigin(data) {
+  /**
+   * A GET of the store's API host that sends nothing of the page: no
+   * cookies, no Referer, no session, and none of the storefront's headers
+   *
+   * @param {object} page
+   * @param {string} path
+   * @param {string} [visitor] the X-Visitor token
+   * @returns {Promise<object>}
+   */
+  async function getFromApi(page, path, visitor) {
+    const headers = {
+      Accept: 'application/json',
+      Authorization: `Basic ${base64Encode(String(page.key))}`,
+    };
+
+    if (visitor) {
+      headers['X-Visitor'] = visitor;
+    }
+
+    const response = await fetch(`${page.url}/api${path}`, {
+      method: 'GET',
+      headers,
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+      mode: 'cors',
+    });
+    const result = JSON.parse(await response.text());
+
+    if (!response.ok || !result || typeof result !== 'object' || result.error) {
+      throw new Error(`Swell did not answer GET ${path}`);
+    }
+
+    return result;
+  }
+
+  /**
+   * The store's rule, `GET /api/session/attribution`. A failure isn't kept:
+   * this page sends no landing, the next one asks again.
+   *
+   * @param {object} page
+   */
+  async function loadRule(page) {
+    try {
+      const rule = readRule(await getFromApi(page, '/session/attribution'));
+
+      if (!rule) {
+        throw new Error('Swell gave no rule');
+      }
+
+      keepRule(page, rule);
+    } catch {
+      page.ruleFailed = true;
+    }
+  }
+
+  /**
+   * `PUT /api/session/consent`: on the store's API host without cookies on
+   * the `direct` route, on the page's origin with its cookies on the others
+   *
+   * @param {object} page
+   * @param {string} route
+   * @param {object} body
+   * @returns {Promise<object>} Swell's answer, without the visitor token
+   */
+  async function putConsent(page, route, body) {
+    const direct = route === 'direct';
+    // The store's own token on a headless storefront, never another store's
+    const visitor = direct
+      ? readCookie(getVisitorCookie(page)) || page.token
+      : readCookie(VISITOR_COOKIE);
+
     const result = await api.request(
       'put',
       '/session/consent',
-      data,
+      direct ? { ...body, direct: true } : body,
       undefined,
-      { fullUrl: `${window.location.origin}/api/session/consent` },
+      {
+        ...(direct
+          ? { url: page.url }
+          : { fullUrl: `${window.location.origin}/api/session/consent` }),
+        // The store the call was made for, if init() changed it since
+        key: page.key,
+        credentials: direct ? 'omit' : 'include',
+        // Not `no-referrer`: a same-origin PUT would have `Origin: null`,
+        // which the gateway refuses
+        referrerPolicy: 'strict-origin',
+        visitor: visitor || null,
+      },
     );
 
     if (!isConsentAnswer(result)) {
-      const err = new Error('The storefront origin is not served by Swell');
+      const err = new Error('Swell did not answer the consent call');
       err.code = 'not_swell';
       throw err;
     }
 
-    return result;
-  }
+    const { visitor: token, ...answer } = result;
 
-  async function callDirect(data) {
-    const cookies = {};
-    for (const name of AD_COOKIES) {
-      const value = options.getCookie(name);
-      if (value) {
-        cookies[name] = value;
-      }
+    // Swell gives the token once it has written the record. A cookie that
+    // can't be set doesn't fail the call
+    if (direct && token && typeof token === 'string') {
+      writeVisitor(page, token);
     }
 
-    const { visitor, ...result } =
-      (await api.request('put', '/session/consent', {
-        ...data,
-        cookies,
-        direct: true,
-      })) || {};
-
-    // The cookie that swell-js sends as X-Visitor. Swell has recorded the
-    // call: a cookie that can't be set doesn't fail it
-    if (visitor) {
-      try {
-        options.setCookie(VISITOR_COOKIE, visitor, {
-          'max-age': VISITOR_MAX_AGE,
-          ...(window.location.protocol === 'https:' ? { secure: true } : {}),
-        });
-      } catch {
-        // The page's cookie adapter can't write here
-      }
+    if (answer.capture === false && (direct || route === 'origin')) {
+      keepRule(page, { capture: false, rule: null, route });
     }
 
-    return result;
+    return answer;
   }
 
-  async function call(body, origin) {
-    if (!direct) {
-      try {
-        return await callOrigin(body);
-      } catch (err) {
-        if (!isNotSwellOrigin(err) || !canCallDirect() || isSwellPage()) {
-          throw err;
+  /**
+   * Sends the landing as the permissions allow it, once for each level of
+   * them. The ad cookies are read here, only on the `direct` route and with
+   * `marketing`: on the others they travel with the call.
+   *
+   * @param {object} page
+   * @param {string} route
+   * @param {{analytics?: boolean, marketing?: boolean}} effective
+   * @param {boolean} [beforeAnswer] the automatic call on the `origin` route,
+   *   which Swell applies the rule to itself: the landing counts as sent with
+   *   the permissions of Swell's answer
+   */
+  async function sendLanding(page, route, effective, beforeAnswer = false) {
+    const key = getLandingKey(page);
+    const landing = getLandingSummary(page.landing, effective);
+
+    if (!landing || isLandingSent(key, effective)) {
+      return;
+    }
+
+    const body = { landing };
+
+    if (route === 'direct' && effective.marketing) {
+      const cookies = {};
+
+      for (const name of AD_COOKIES) {
+        const value = readCookie(name);
+        if (value && value.length <= MAX_VALUE_LENGTH) {
+          cookies[name] = value;
         }
+      }
 
-        keepFlag('direct', origin);
+      if (Object.keys(cookies).length) {
+        body.cookies = cookies;
       }
     }
 
-    return callDirect(body);
+    const answer = await putConsent(page, route, body);
+    markLandingSent(key, beforeAnswer ? answer.effective : effective);
   }
 
-  async function send(data) {
-    const origin = getApiOrigin();
-    const result = await call({ ...data, landing: getLanding() }, origin);
+  /**
+   * @returns {boolean} whether the automatic step stops before its next
+   *   call: an explicit answer on the page, or the client is now for another
+   *   store or mode
+   */
+  function isStopped(page) {
+    return (
+      answers > 0 ||
+      current?.mode !== 'auto' ||
+      current.url !== page.url ||
+      current.key !== page.key
+    );
+  }
 
-    if (result?.capture === false) {
-      keepFlag('off', origin);
+  /**
+   * The permissions of a direct landing before any answer on this page: the
+   * store's record of the visitor's choice, or the rule without a visitor.
+   *
+   * @param {object} page
+   * @returns {Promise<{analytics: boolean, marketing: boolean} | null>} null
+   *   when nothing goes now
+   */
+  async function getKnownChoice(page) {
+    const token = readCookie(getVisitorCookie(page));
+    const legacy = token ? undefined : readCookie(VISITOR_COOKIE);
+
+    if (!token && !legacy) {
+      // Under opt_in, the landing waits for consent.set()
+      return page.rule.rule === 'opt_out' ? ALL : null;
+    }
+
+    if (isStopped(page)) {
+      return null;
+    }
+
+    let known;
+
+    try {
+      known = await getFromApi(page, '/session/consent', token || legacy);
+    } catch {
+      // Skipped: the next landing asks again
+      return null;
+    }
+
+    if (known.capture === false) {
+      keepRule(page, { capture: false, rule: null, route: 'direct' });
+      return null;
+    }
+
+    // Without the record, which may have held a refusal, the step pauses
+    // while the token lasts. The token is neither removed nor extended, and
+    // a legacy one goes nowhere else: it may be another store's
+    if (known.found !== true || !isConsentAnswer(known)) {
+      return null;
+    }
+
+    if (legacy) {
+      // The store found its visitor: the token is the store's own now
+      page.token = legacy;
+      writeVisitor(page, legacy);
+    }
+
+    return known.effective;
+  }
+
+  /**
+   * The automatic step of `auto` on an ad landing, after the page's load,
+   * when the ad pixels have set their cookies. Once for each landing.
+   *
+   * @param {object} page
+   */
+  async function collect(page) {
+    // Another init() replaced this one: its own step runs instead
+    if (page !== current) {
+      return;
+    }
+
+    const key = getLandingKey(page);
+
+    if (startedLandings.has(key) || isStopped(page)) {
+      return;
+    }
+
+    startedLandings.add(key);
+
+    if (getRoute(page) === null) {
+      await loadRule(page);
+    }
+
+    const route = getRoute(page);
+
+    // Swell serves the page and applies the rule itself
+    if (route === 'origin') {
+      if (page.rule?.capture !== false && !isStopped(page)) {
+        await sendLanding(page, route, ALL, true);
+      }
+      return;
+    }
+
+    if (route !== 'direct' || !page.rule?.capture) {
+      return;
+    }
+
+    const effective = await getKnownChoice(page);
+
+    if (effective && !isStopped(page)) {
+      await sendLanding(page, route, effective);
+    }
+  }
+
+  /**
+   * An explicit answer: the choice alone, then the landing the answer
+   * allows, in a call of its own
+   *
+   * @param {object} page
+   * @param {object} data
+   * @param {number} answer the answer's number on the page
+   */
+  async function sendAnswer(page, data, answer) {
+    // The route is decided before the choice goes. On an ad landing the
+    // store's rule tells it, without it the choice goes to the API host
+    if (page.landing && getRoute(page) === null) {
+      await loadRule(page);
+    }
+
+    const route = getRoute(page) || 'direct';
+    const result = await putConsent(page, route, data);
+
+    if (
+      page.mode !== 'off' &&
+      page.landing &&
+      !page.ruleFailed &&
+      result.capture !== false &&
+      // A later answer sends its own landing
+      answer === answers
+    ) {
+      try {
+        await sendLanding(page, route, result.effective);
+      } catch {
+        // Swell has the choice: the landing is extra
+      }
     }
 
     return result;
-  }
-
-  function recordLanding() {
-    try {
-      // A later init may have pointed the client at the page's own origin
-      if (!canCallDirect()) {
-        return;
-      }
-
-      const landing = getLanding();
-      const key = `${options.url} ${landing.url}`;
-
-      if (off || !hasLandingSignal(landing.url) || recordedLandings.has(key)) {
-        return;
-      }
-
-      recordedLandings.add(key);
-      // A call before it in the queue may answer that nothing is recorded
-      enqueue(() => (off ? undefined : send({}))).catch(() => undefined);
-    } catch {
-      // Attribution never breaks the storefront
-    }
   }
 
   return {
     /**
      * Records the shopper's consent for attribution, from the storefront's
-     * consent banner. Purposes left out stay as they are.
-     *
-     * Calls the storefront's own origin, so that Swell sees the page's
-     * cookies and sets the visitor cookie on the storefront's domain. On a
-     * headless storefront, it calls the store's API host.
+     * consent banner. Purposes left out stay as they are. Sends the choice
+     * alone, then, on an ad landing, the landing the answer allows.
      *
      * @param {{analytics?: boolean, marketing?: boolean, sale_of_data?: boolean}} consent
      */
     set(consent = {}) {
       if (isServer()) {
         return Promise.reject(new Error('consent.set() runs in the browser'));
+      }
+
+      if (!current) {
+        return Promise.reject(new Error('Call swell.init() first'));
       }
 
       const data = {};
@@ -356,35 +763,104 @@ function methods(api, options) {
         }
       }
 
-      return enqueue(() => send(data));
+      const page = current;
+      answers += 1;
+      const answer = answers;
+
+      return enqueue(() => sendAnswer(page, data, answer));
     },
 
     /**
-     * On init: records an ad landing (a click id or a UTM tag in the URL)
-     * without an answer, where no answer is needed. Swell records it itself
-     * when it serves the page: this covers a headless storefront, and a page
-     * Swell served from its cache. Once per landing; with the API on the
-     * page's own origin, Swell served the page. After the page's load, when
-     * the ad pixels have set their cookies. Not once Swell answered in the
-     * tab that the store records nothing (`capture: false`).
+     * The X-Visitor token of an ordinary API call:
+     * - off, none;
+     * - on a page Swell serves or with the API on the page's origin or a
+     *   proxy, the gateway's `swell-visitor`;
+     * - on a headless storefront, the store's own token, unless the tab knows
+     *   that the store records nothing;
+     * - on a server, the store's token, else `swell-visitor`.
+     *
+     * @returns {string | undefined}
      */
-    init() {
-      direct = false;
-      off = false;
+    visitor() {
+      const page = current;
+
+      if (!page || page.mode === 'off') {
+        return undefined;
+      }
+
+      let route;
 
       try {
-        if (isServer() || !canCallDirect()) {
+        route = getRoute(page);
+      } catch {
+        // Attribution never breaks the storefront's calls
+        return undefined;
+      }
+
+      if (route === 'server') {
+        return readCookie(getVisitorCookie(page)) || readCookie(VISITOR_COOKIE);
+      }
+
+      if (route === 'own' || route === 'proxy' || route === 'origin') {
+        return readCookie(VISITOR_COOKIE);
+      }
+
+      return page.rule?.capture === false
+        ? undefined
+        : readCookie(getVisitorCookie(page));
+    },
+
+    /**
+     * On init, with `attribution: 'auto'` (the default): on an ad landing (a
+     * click id or a UTM tag in the URL), records it as the store's rule and
+     * the shopper's known choice allow, after the page's load. Swell records
+     * a landing it serves itself: this covers a headless storefront, and a
+     * page Swell served from its cache. `wait` sends nothing before
+     * `consent.set()`, `off` nothing but the choices of `consent.set()`.
+     */
+    init() {
+      const page = {
+        url: options.url,
+        key: options.key,
+        store: options.store,
+        mode: getMode(options.attribution),
+        landing: null,
+        rule: null,
+        ruleFailed: false,
+        // A legacy token the store found, while its cookie can't be set
+        token: null,
+      };
+      current = page;
+
+      try {
+        if (isServer()) {
           return;
         }
 
-        direct = readTab('direct');
-        off = readTab('off');
+        page.landing = readLanding(getLandingUrl());
+        const route = getRoute(page);
+
+        if (page.mode !== 'off' && (route === null || route === 'origin')) {
+          page.rule = readKeptRule(page);
+        }
+
+        if (
+          page.mode !== 'auto' ||
+          !page.landing ||
+          !['origin', 'direct', null].includes(getRoute(page))
+        ) {
+          return;
+        }
+
+        const run = () => {
+          enqueue(() => collect(page)).catch(() => undefined);
+        };
 
         const { readyState } = window.document;
         if (readyState === 'loading' || readyState === 'interactive') {
-          window.addEventListener('load', recordLanding, { once: true });
+          window.addEventListener('load', run, { once: true });
         } else {
-          recordLanding();
+          run();
         }
       } catch {
         // Attribution never breaks the storefront

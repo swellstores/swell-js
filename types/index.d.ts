@@ -144,6 +144,24 @@ export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
    * challenge times out or fails.
    */
   getCaptchaToken?: () => Promise<string | null | undefined>;
+  /**
+   * What swell-js sends for ad attribution by itself, in the browser.
+   * `consent.set()` always sends the shopper's choice, whatever the mode.
+   *
+   * - `'auto'` (default): on an ad landing (a click id or a UTM tag in the
+   *   URL), after the page's load, a headless storefront asks the store's
+   *   rule (`GET /api/session/attribution`, with nothing of the page), then
+   *   the shopper's stored choice when there is a visitor cookie, and sends
+   *   the landing only as far as both allow. A page without a click id or a
+   *   UTM tag sends nothing.
+   * - `'wait'`: sends nothing before `consent.set()` on this page, then the
+   *   landing the answer allows. Use it when the storefront's consent tool
+   *   restores a stored choice. There is no timeout.
+   * - `'off'`: never asks the rule, keeps nothing in `sessionStorage`, sends
+   *   no `X-Visitor` with other calls, and sends no landing, also after
+   *   `consent.set()`, which sends the choice alone.
+   */
+  attribution?: 'auto' | 'wait' | 'off';
 }
 
 export interface InitOptionsCamel extends InitOptions<'camel'> {
@@ -547,8 +565,10 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
     /**
      * Records the shopper's consent for attribution. Call it from the
      * storefront's consent banner; purposes left out stay as they are.
-     * Browser only: it calls the storefront's own origin, or the store's API
-     * host on a headless storefront, whose origin Swell doesn't serve.
+     * Sends the choice alone, then, on an ad landing, the landing the answer
+     * allows (not with `attribution: 'off'`). Browser only: it calls the
+     * storefront's own origin when Swell serves it, or the store's API host
+     * on a headless storefront.
      */
     set(consent?: ConsentInputCase[C]): Promise<ConsentCase[C]>;
   };

@@ -89,6 +89,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       options.updateCart = opt.updateCart;
       options.headers = opt.headers || {};
       options.getCaptchaToken = opt.getCaptchaToken;
+      options.attribution = opt.attribution;
 
       attribution.init();
     },
@@ -232,7 +233,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
     const visitor =
       allOptions.visitor !== undefined
         ? allOptions.visitor
-        : allOptions.getCookie('swell-visitor');
+        : attribution.visitor();
     if (visitor) {
       reqHeaders['X-Visitor'] = visitor;
     }
