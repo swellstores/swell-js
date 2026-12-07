@@ -390,6 +390,46 @@ describe('api', () => {
       ).rejects.toThrow('Request timed out after 0.01 seconds');
     });
 
+    it('should time out after 60 seconds without init()', async () => {
+      jest.useFakeTimers();
+      fetch.mockImplementationOnce((url, init) => hang(init.signal));
+
+      const client = api.create();
+      const request = client.request('get', '/test', undefined, undefined, {
+        url: 'https://test.swell.store',
+        key: 'pk_test',
+        getCookie: () => undefined,
+        setCookie: () => {},
+      });
+      request.catch(() => {});
+
+      jest.advanceTimersByTime(59999);
+      expect(await settled(request)).toEqual('pending');
+
+      jest.advanceTimersByTime(1);
+      await expect(request).rejects.toThrow(
+        'Request timed out after 60 seconds',
+      );
+    });
+
+    it('should clear the timer when setCookie throws', async () => {
+      jest.useFakeTimers();
+      api.init('test', 'pk_test', {
+        getCookie: () => undefined,
+        setCookie: () => {
+          throw new Error('cookie failed');
+        },
+      });
+      fetch.mockResponseOnce(JSON.stringify({}), {
+        headers: { 'X-Session': 'session-1' },
+      });
+
+      await expect(api.request('get', '/test')).rejects.toThrow(
+        'cookie failed',
+      );
+      expect(jest.getTimerCount()).toEqual(0);
+    });
+
     it('should clear the timer once the request completes', async () => {
       jest.useFakeTimers();
       fetch.mockResponseOnce(JSON.stringify({ data: '123' }));

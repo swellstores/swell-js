@@ -10,7 +10,8 @@ export default {
     const products = await client.products.list({ limit: 1 });
     await client.session.get();
 
-    // A request the API never answers is aborted after the timeout
+    // In workerd, a request that outlasts the timeout rejects with the
+    // timeout error
     const hanging = swell.create('test', 'pk_test', { timeout: 50 });
     const timeout = await hanging.get('/hang').then(
       () => null,

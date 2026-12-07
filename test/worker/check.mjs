@@ -22,8 +22,9 @@ const mf = new Miniflare({
   script: output[0].code,
   compatibilityDate: '2026-04-26',
   outboundService(request) {
-    // Answers long after the client's timeout: without the timeout the
-    // check fails instead of hanging
+    // Answers long after the client's timeout, so the check fails instead of
+    // hanging when the timeout is missing. It doesn't show that workerd
+    // aborts the fetch: src/api.test.js covers the abort.
     if (new URL(request.url).pathname === '/api/hang') {
       return new Promise((resolve) =>
         setTimeout(() => resolve(Response.json({})), 2000),
