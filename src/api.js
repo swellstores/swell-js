@@ -177,7 +177,11 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       },
     };
 
-    const session = allOptions.session || allOptions.getCookie('swell-session');
+    // A call may go without the session (`sendSession: false`)
+    const session =
+      allOptions.sendSession === false
+        ? undefined
+        : allOptions.session || allOptions.getCookie('swell-session');
     const locale = allOptions.locale || allOptions.getCookie('swell-locale');
     const cookieCurrency = allOptions.getCookie('swell-currency');
     const currency =
@@ -223,8 +227,12 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
     }
 
     // The storefront's visitor, for attribution: the cookie is on the
-    // storefront's domain and doesn't reach the store's API host
-    const visitor = allOptions.getCookie('swell-visitor');
+    // storefront's domain and doesn't reach the store's API host. A call may
+    // name its own (`visitor`), or none (`visitor: null`)
+    const visitor =
+      allOptions.visitor !== undefined
+        ? allOptions.visitor
+        : allOptions.getCookie('swell-visitor');
     if (visitor) {
       reqHeaders['X-Visitor'] = visitor;
     }
@@ -257,8 +265,9 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
           // Credentials and mode are only available in the browser
           ...(!utils.isServer()
             ? {
-                credentials: 'include',
+                credentials: allOptions.credentials || 'include',
                 mode: 'cors',
+                referrerPolicy: allOptions.referrerPolicy,
               }
             : undefined),
         });
