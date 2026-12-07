@@ -303,17 +303,23 @@ function methods(api, options) {
 
   /**
    * @param {string} name
+   * @param {(name: string) => string | undefined} [getCookie] the cookie
+   *   adapter, the client's by default
    * @returns {string | undefined}
    */
-  function readCookie(name) {
+  function readCookie(name, getCookie = options.getCookie) {
     try {
-      return options.getCookie(name) || undefined;
+      return getCookie(name) || undefined;
     } catch {
       // The page's cookie adapter can't read here
       return undefined;
     }
   }
 
+  /**
+   * @param {{store: string}} page the page, or the options of an API call
+   * @returns {string} the name of the store's visitor cookie
+   */
   function getVisitorCookie(page) {
     return `${VISITOR_COOKIE}-${page.store}`;
   }
@@ -437,7 +443,9 @@ function methods(api, options) {
 
   /**
    * A GET of the store's API host that sends nothing of the page: no
-   * cookies, no Referer, no session, and none of the storefront's headers
+   * cookies, no Referer, no session, and none of the storefront's headers.
+   * It fails after the client's timeout, the body included: the consent
+   * calls wait for it in their queue, and a later answer has to go.
    *
    * @param {object} page
    * @param {string} path
@@ -454,15 +462,25 @@ function methods(api, options) {
       headers['X-Visitor'] = visitor;
     }
 
-    const response = await fetch(`${page.url}/api${path}`, {
-      method: 'GET',
-      headers,
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      cache: 'no-store',
-      mode: 'cors',
-    });
-    const result = JSON.parse(await response.text());
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options.timeout);
+    let response;
+    let result;
+
+    try {
+      response = await fetch(`${page.url}/api${path}`, {
+        method: 'GET',
+        headers,
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        cache: 'no-store',
+        mode: 'cors',
+        signal: controller.signal,
+      });
+      result = JSON.parse(await response.text());
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (!response.ok || !result || typeof result !== 'object' || result.error) {
       throw new Error(`Swell did not answer GET ${path}`);
@@ -611,8 +629,18 @@ function methods(api, options) {
    *   when nothing goes now
    */
   async function getKnownChoice(page) {
-    const token = readCookie(getVisitorCookie(page));
-    const legacy = token ? undefined : readCookie(VISITOR_COOKIE);
+    let token;
+    let legacy;
+
+    try {
+      token = options.getCookie(getVisitorCookie(page));
+      legacy = token ? undefined : options.getCookie(VISITOR_COOKIE);
+    } catch {
+      // A cookie that can't be read is no proof of a new visitor: there may
+      // be a token whose record holds a refusal. The step pauses, as for a
+      // token whose record is gone
+      return null;
+    }
 
     if (!token && !legacy) {
       // Under opt_in, the landing waits for consent.set()
@@ -704,7 +732,8 @@ function methods(api, options) {
    *
    * @param {object} page
    * @param {object} data
-   * @param {number} answer the answer's number on the page
+   * @param {number | null} answer the answer's number on the page, null for
+   *   a call without a choice: no landing follows it
    */
   async function sendAnswer(page, data, answer) {
     // The route is decided before the choice goes. On an ad landing the
@@ -719,7 +748,10 @@ function methods(api, options) {
     if (
       page.mode !== 'off' &&
       page.landing &&
+      // The store's rule decides, also when the reply leaves `capture` out,
+      // as the gateway does for some callers
       !page.ruleFailed &&
+      page.rule?.capture !== false &&
       result.capture !== false &&
       // A later answer sends its own landing
       answer === answers
@@ -738,7 +770,8 @@ function methods(api, options) {
     /**
      * Records the shopper's consent for attribution, from the storefront's
      * consent banner. Purposes left out stay as they are. Sends the choice
-     * alone, then, on an ad landing, the landing the answer allows.
+     * alone, then, on an ad landing, the landing the answer allows. A call
+     * with no purpose as a boolean is sent too, but no landing follows it.
      *
      * @param {{analytics?: boolean, marketing?: boolean, sale_of_data?: boolean}} consent
      */
@@ -764,8 +797,16 @@ function methods(api, options) {
       }
 
       const page = current;
-      answers += 1;
-      const answer = answers;
+      // Only a choice of a purpose is an answer: it stops the automatic
+      // step, ends `wait` and may send the landing. A call without one still
+      // goes, alone, but the gateway would read it as no answer, and under
+      // opt_out allow everything
+      let answer = null;
+
+      if (Object.keys(data).length) {
+        answers += 1;
+        answer = answers;
+      }
 
       return enqueue(() => sendAnswer(page, data, answer));
     },
@@ -779,10 +820,16 @@ function methods(api, options) {
      *   that the store records nothing;
      * - on a server, the store's token, else `swell-visitor`.
      *
+     * The cookies are read through the call's own adapter, for its store: a
+     * server may pass one for each of its requests.
+     *
+     * @param {{getCookie: (name: string) => string | undefined, store: string}} [call]
+     *   the options of the API call, the client's by default
      * @returns {string | undefined}
      */
-    visitor() {
+    visitor(call = options) {
       const page = current;
+      const read = (name) => readCookie(name, call.getCookie);
 
       if (!page || page.mode === 'off') {
         return undefined;
@@ -798,16 +845,16 @@ function methods(api, options) {
       }
 
       if (route === 'server') {
-        return readCookie(getVisitorCookie(page)) || readCookie(VISITOR_COOKIE);
+        return read(getVisitorCookie(call)) || read(VISITOR_COOKIE);
       }
 
       if (route === 'own' || route === 'proxy' || route === 'origin') {
-        return readCookie(VISITOR_COOKIE);
+        return read(VISITOR_COOKIE);
       }
 
       return page.rule?.capture === false
         ? undefined
-        : readCookie(getVisitorCookie(page));
+        : read(getVisitorCookie(call));
     },
 
     /**

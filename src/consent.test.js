@@ -113,6 +113,48 @@ function later() {
   return { response, resolve: (value) => resolve(reply(value)) };
 }
 
+/**
+ * Swell's answers, but a GET of `url` hangs as a browser's fetch does until
+ * its signal aborts: before the response or, with `body`, while the body is
+ * read
+ */
+function hang(url, { body = false } = {}) {
+  const served = fetch.getMockImplementation();
+
+  fetch.mockImplementation((input, init) => {
+    if (input !== url || init.method !== 'GET') {
+      return served(input, init);
+    }
+
+    const aborted = () =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () =>
+          reject(new DOMException('The operation was aborted.', 'AbortError')),
+        );
+      });
+
+    return body
+      ? Promise.resolve({ ok: true, status: 200, text: aborted })
+      : aborted();
+  });
+}
+
+// The promise, or nothing after a while: a call that hangs fails the test
+async function within(promise, ms = 500) {
+  let timer;
+
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // swell-js sends each landing of a page once: every test lands anew
 let landings = 0;
 let page;
@@ -391,6 +433,39 @@ describe('attribution on a headless storefront', () => {
     expect(sent()).not.toContain('secret');
   });
 
+  it('should send no landing after the answer when only the rule says the store records nothing', async () => {
+    setPage();
+    // The gateway leaves `capture` out of its reply for some callers
+    serve({ rule: OFF });
+    const client = create();
+    await settle();
+
+    await client.consent.set({ analytics: true, marketing: true });
+    await settle();
+
+    expect(urls()).toEqual([`GET ${API_RULE}`, `PUT ${API_CONSENT}`]);
+    expect(sent()).not.toContain(page.click);
+  });
+
+  it('should pause when the visitor cookie can’t be read', async () => {
+    for (const cookie of ['swell-visitor-test', 'swell-visitor']) {
+      setPage();
+      page.getCookie.mockImplementation((name) => {
+        if (name === cookie) {
+          throw new Error('No cookies here');
+        }
+        return page.jar[name];
+      });
+      serve();
+
+      create();
+      await settle();
+    }
+
+    // Under opt_out, no visitor would send the landing
+    expect(urls()).toEqual([`GET ${API_RULE}`, `GET ${API_RULE}`]);
+  });
+
   it('should send the landing under opt_out, as much as it allows and nothing else', async () => {
     setPage();
     serve({ put: consentAnswer({}, { visitor: TOKEN }) });
@@ -639,6 +714,20 @@ describe('attribution on a headless storefront', () => {
     expect(urls()).toEqual([`GET ${API_RULE}`]);
   });
 
+  it('should give up on a rule that doesn’t come in time, and send the answer after it', async () => {
+    setPage();
+    serve();
+    hang(API_RULE);
+    const client = create({ timeout: 20 });
+    await settle();
+
+    await within(client.consent.set({ analytics: true, marketing: true }));
+
+    // A failed check: the answer goes alone, and nothing is kept
+    expect(urls()).toEqual([`GET ${API_RULE}`, `PUT ${API_CONSENT}`]);
+    expect(window.sessionStorage.setItem).not.toHaveBeenCalled();
+  });
+
   it('should wait for the page to load, when the ad pixels have set their cookies', async () => {
     setPage();
     const listeners = {};
@@ -795,6 +884,22 @@ describe('attribution on a headless storefront', () => {
       expect(page.setCookie).not.toHaveBeenCalled();
     });
 
+    it('should give up on a stored choice that doesn’t come in time', async () => {
+      serve();
+      hang(API_CONSENT, { body: true });
+      const client = create({ timeout: 20 });
+      await settle();
+
+      await within(client.consent.set({ analytics: true, marketing: true }));
+
+      expect(urls()).toEqual([
+        `GET ${API_RULE}`,
+        `GET ${API_CONSENT}`,
+        `PUT ${API_CONSENT}`,
+        `PUT ${API_CONSENT}`,
+      ]);
+    });
+
     it('should stop when the store records nothing', async () => {
       serve({ known: { capture: false } });
 
@@ -933,6 +1038,29 @@ describe('attribution on a headless storefront', () => {
         `PUT ${API_CONSENT}`,
       ]);
     });
+
+    it('should not stop for a call without a choice', async () => {
+      setPage();
+      const listeners = {};
+      global.document.readyState = 'loading';
+      global.window.addEventListener = (type, listener) => {
+        listeners[type] = listener;
+      };
+      serve();
+      const client = create();
+
+      await client.consent.set({});
+      listeners.load();
+      await settle();
+
+      expect(urls()).toEqual([
+        `GET ${API_RULE}`,
+        `PUT ${API_CONSENT}`,
+        `PUT ${API_CONSENT}`,
+      ]);
+      expect(calls()[1].body).toEqual({ direct: true });
+      expect(calls()[2].body.landing.url).toContain(page.click);
+    });
   });
 });
 
@@ -972,6 +1100,29 @@ describe("attribution with `attribution: 'wait'`", () => {
 
     expect(urls()).toEqual([`GET ${API_RULE}`, `PUT ${API_CONSENT}`]);
     expect(sent()).not.toContain(page.click);
+  });
+
+  it('should keep waiting after a call without a choice', async () => {
+    // Without an answer, the gateway allows everything under opt_out
+    serve({ put: consentAnswer({ analytics: true, marketing: true }) });
+    const client = create({ attribution: 'wait' });
+
+    await client.consent.set();
+    await client.consent.set({});
+    await client.consent.set({ analytics: 'yes', other: true });
+    await settle();
+
+    expect(calls().map(({ body }) => body)).toEqual([
+      undefined,
+      { direct: true },
+      { direct: true },
+      { direct: true },
+    ]);
+    expect(sent()).not.toContain(page.click);
+
+    await client.consent.set({ analytics: true, marketing: true });
+
+    expect(calls()[5].body.landing.url).toContain(page.click);
   });
 
   it('should let a refusal win over an answer before it, while the rule is slow', async () => {
@@ -1224,6 +1375,35 @@ describe('visitor header', () => {
 
     expect(calls()[0].headers['X-Visitor']).toBe(TOKEN);
     expect(calls()[1].headers['X-Visitor']).toBe(LEGACY);
+  });
+
+  it('should read the cookies of a call through its own adapter, for its store', async () => {
+    const client = api.create('test', 'pk_test', {
+      getCookie: (name) =>
+        ({ 'swell-visitor': LEGACY, 'swell-visitor-test': TOKEN })[name],
+    });
+    // A server's cookies of one request
+    const cookies = {
+      'swell-visitor': 'S'.repeat(43),
+      'swell-visitor-test': 'R'.repeat(43),
+      'swell-visitor-other': 'O'.repeat(43),
+    };
+    const getCookie = (name) => cookies[name];
+    const get = (opt) =>
+      client.request('get', '/cart', undefined, undefined, opt);
+
+    await get({ getCookie });
+    await get({ getCookie, store: 'other' });
+    delete cookies['swell-visitor-test'];
+    await get({ getCookie });
+    await get({ getCookie: () => undefined });
+
+    expect(calls().map(({ headers }) => headers['X-Visitor'])).toEqual([
+      'R'.repeat(43),
+      'O'.repeat(43),
+      'S'.repeat(43),
+      undefined,
+    ]);
   });
 
   it('should send no X-Visitor without the cookie', async () => {

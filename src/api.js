@@ -229,11 +229,12 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
 
     // The storefront's visitor, for attribution: the cookie is on the
     // storefront's domain and doesn't reach the store's API host. A call may
-    // name its own (`visitor`), or none (`visitor: null`)
+    // name its own (`visitor`), or none (`visitor: null`). Otherwise it is
+    // read through the call's cookie adapter, as the session is
     const visitor =
       allOptions.visitor !== undefined
         ? allOptions.visitor
-        : attribution.visitor();
+        : attribution.visitor(allOptions);
     if (visitor) {
       reqHeaders['X-Visitor'] = visitor;
     }
