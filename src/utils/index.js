@@ -158,6 +158,21 @@ async function addCaptchaToken(method, url, data, options) {
   return token ? { ...data, captcha_token: token } : data;
 }
 
+/**
+ * The error a request rejects with when it takes longer than `timeout`
+ *
+ * @param {number} timeout milliseconds
+ * @returns {Error & { code: string, status: number }}
+ */
+export function timeoutError(timeout) {
+  const error = new Error(`Request timed out after ${timeout / 1000} seconds`);
+
+  error.code = 'timeout';
+  error.status = 500;
+
+  return error;
+}
+
 async function vaultRequest(method, url, data, options) {
   const { vaultUrl, timeout, key } = options;
 
@@ -184,13 +199,7 @@ async function vaultRequest(method, url, data, options) {
     .then((response) => response.json())
     .catch((error) => {
       if (error.name === 'AbortError') {
-        const timeoutError = new Error(
-          `Request timed out after ${timeout / 1000} seconds`,
-        );
-
-        timeoutError.status = 500;
-
-        throw timeoutError;
+        throw timeoutError(timeout);
       }
 
       throw new Error(error.message);

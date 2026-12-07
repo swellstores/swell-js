@@ -28,12 +28,19 @@ describe('api', () => {
       expect(api.options.store).toEqual('test1');
       expect(api.options.key).toEqual('pk_test1');
       expect(api.options.timeout).toEqual(20000);
+      expect(api.options.requestTimeout).toEqual(60000);
       expect(api.options.url).toEqual('https://test1.swell.store');
       expect(api.options.vaultUrl).toEqual('https://vault.schema.io');
       expect(api.options.useCamelCase).toEqual(false);
       expect(api.options.api).toBeDefined();
       expect(api.options.setCookie).toBeDefined();
       expect(api.options.getCookie).toBeDefined();
+    });
+
+    it('should use the timeout option for the vault and API requests', () => {
+      api.init('test1', 'pk_test1', { timeout: '5000' });
+      expect(api.options.timeout).toEqual(5000);
+      expect(api.options.requestTimeout).toEqual(5000);
     });
 
     it('should set url from options', () => {
@@ -299,6 +306,108 @@ describe('api', () => {
         await api.request('get', '/test');
         throw new Error('failed');
       }).rejects.toThrow('something went wrong');
+    });
+  });
+
+  describe('request timeout', () => {
+    // A request that never answers: rejects only when its signal aborts
+    const hang = (signal) =>
+      new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () =>
+          reject(new DOMException('The operation was aborted.', 'AbortError')),
+        );
+      });
+
+    const settled = async (promise) => {
+      let state = 'pending';
+      promise.then(
+        () => (state = 'resolved'),
+        () => (state = 'rejected'),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      return state;
+    };
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('should pass an abort signal to fetch', async () => {
+      await api.request('get', '/test');
+
+      expect(fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+      expect(fetch.mock.calls[0][1].signal.aborted).toBe(false);
+    });
+
+    it('should reject a request that hangs after the timeout option', async () => {
+      api.init('test', 'pk_test', { timeout: 10 });
+      fetch.mockImplementationOnce((url, init) => hang(init.signal));
+
+      const error = await api.request('get', '/test').catch((err) => err);
+
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toEqual('Request timed out after 0.01 seconds');
+      expect(error.code).toEqual('timeout');
+      expect(error.status).toEqual(500);
+    });
+
+    it('should time out after 60 seconds by default', async () => {
+      jest.useFakeTimers();
+      fetch.mockImplementationOnce((url, init) => hang(init.signal));
+
+      const request = api.request('get', '/test');
+      request.catch(() => {});
+
+      jest.advanceTimersByTime(59999);
+      expect(await settled(request)).toEqual('pending');
+
+      jest.advanceTimersByTime(1);
+      await expect(request).rejects.toThrow(
+        'Request timed out after 60 seconds',
+      );
+    });
+
+    it('should reject when the response body stops arriving', async () => {
+      api.init('test', 'pk_test', { timeout: 10 });
+      fetch.mockImplementationOnce(async (url, init) => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: () => hang(init.signal),
+      }));
+
+      await expect(api.request('get', '/test')).rejects.toMatchObject({
+        code: 'timeout',
+      });
+    });
+
+    it('should take a timeout for one request', async () => {
+      fetch.mockImplementationOnce((url, init) => hang(init.signal));
+
+      await expect(
+        api.request('get', '/test', undefined, undefined, { timeout: 10 }),
+      ).rejects.toThrow('Request timed out after 0.01 seconds');
+    });
+
+    it('should clear the timer once the request completes', async () => {
+      jest.useFakeTimers();
+      fetch.mockResponseOnce(JSON.stringify({ data: '123' }));
+
+      await expect(api.request('get', '/test')).resolves.toEqual({
+        data: '123',
+      });
+      expect(jest.getTimerCount()).toEqual(0);
+    });
+
+    it('should clear the timer when the request fails', async () => {
+      jest.useFakeTimers();
+      fetch.mockRejectOnce(new TypeError('Failed to fetch'));
+
+      await expect(api.request('get', '/test')).rejects.toThrow(
+        'Failed to fetch',
+      );
+      expect(jest.getTimerCount()).toEqual(0);
     });
   });
 

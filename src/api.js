@@ -70,7 +70,12 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       options.vaultUrl = opt.vaultUrl
         ? utils.trimEnd(opt.vaultUrl)
         : `https://vault.schema.io`;
-      options.timeout = (opt.timeout && parseInt(opt.timeout, 10)) || 20000;
+      const timeout = opt.timeout && parseInt(opt.timeout, 10);
+      // The vault keeps its 20 s default. API requests default to 60 s: the
+      // API answers 504 after 45 s, so only a request that hangs past that
+      // is aborted unless the caller sets a shorter timeout.
+      options.timeout = timeout || 20000;
+      options.requestTimeout = timeout || 60000;
       options.useCamelCase = opt.useCamelCase || false;
       options.previewContent = opt.previewContent || false;
       options.session = opt.session;
@@ -231,18 +236,35 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       reqHeaders['X-Currency'] = currency;
     }
 
-    const response = await fetch(reqUrl, {
-      method: reqMethod,
-      headers: reqHeaders,
-      body: reqBody,
-      // Credentials and mode are only available in the browser
-      ...(!utils.isServer()
-        ? {
-            credentials: 'include',
-            mode: 'cors',
-          }
-        : undefined),
-    });
+    // Covers the response body too: a body that stops arriving is aborted
+    const timeout =
+      (opt && opt.timeout && parseInt(opt.timeout, 10)) ||
+      allOptions.requestTimeout;
+    const abortController = new AbortController();
+    const timer = setTimeout(() => abortController.abort(), timeout);
+
+    let response;
+    try {
+      response = await fetch(reqUrl, {
+        method: reqMethod,
+        headers: reqHeaders,
+        body: reqBody,
+        signal: abortController.signal,
+        // Credentials and mode are only available in the browser
+        ...(!utils.isServer()
+          ? {
+              credentials: 'include',
+              mode: 'cors',
+            }
+          : undefined),
+      });
+    } catch (error) {
+      clearTimeout(timer);
+
+      throw abortController.signal.aborted
+        ? utils.timeoutError(timeout)
+        : error;
+    }
 
     const responseSession = response.headers.get('X-Session');
 
@@ -278,6 +300,12 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       }
     } catch (err) {
       // noop
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (abortController.signal.aborted) {
+      throw utils.timeoutError(timeout);
     }
 
     if (result && result.error) {

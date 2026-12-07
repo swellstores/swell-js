@@ -22,6 +22,14 @@ const mf = new Miniflare({
   script: output[0].code,
   compatibilityDate: '2026-04-26',
   outboundService(request) {
+    // Answers long after the client's timeout: without the timeout the
+    // check fails instead of hanging
+    if (new URL(request.url).pathname === '/api/hang') {
+      return new Promise((resolve) =>
+        setTimeout(() => resolve(Response.json({})), 2000),
+      );
+    }
+
     requests.push(request);
     return Response.json(
       { results: [{ id: 'product' }], count: 1 },
@@ -36,7 +44,7 @@ try {
 
   assert.equal(response.status, 200, body);
 
-  const { products, warnings } = JSON.parse(body);
+  const { products, warnings, timeout } = JSON.parse(body);
 
   assert.deepEqual(products.results, [{ id: 'product' }]);
   assert.equal(requests.length, 2);
@@ -55,6 +63,10 @@ try {
   );
   // The default setCookie can't keep the token outside a browser
   assert.equal(warnings.length, 1);
+  assert.deepEqual(timeout, {
+    message: 'Request timed out after 0.05 seconds',
+    code: 'timeout',
+  });
 
   console.log('swell-js works in workerd');
 } finally {
