@@ -114,6 +114,10 @@ export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
   previewContent?: boolean;
   session?: string;
   store?: string;
+  /**
+   * Milliseconds before a request is aborted with a `timeout` error.
+   * Defaults to 60000 for API requests and 20000 for card tokenization.
+   */
   timeout?: number;
   useCamelCase?: boolean;
   url?: string;

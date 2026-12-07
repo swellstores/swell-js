@@ -29,6 +29,9 @@ import * as utils from './utils';
  * @typedef {import('../types').SwellClient<C>} SwellClient<C>
  */
 
+// The API answers 504 after 45 s: abort only a request that hangs past that
+const DEFAULT_REQUEST_TIMEOUT = 60000;
+
 /**
  * Swell API client
  *
@@ -70,7 +73,10 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       options.vaultUrl = opt.vaultUrl
         ? utils.trimEnd(opt.vaultUrl)
         : `https://vault.schema.io`;
-      options.timeout = (opt.timeout && parseInt(opt.timeout, 10)) || 20000;
+      const timeout = opt.timeout && parseInt(opt.timeout, 10);
+      // The vault keeps its 20 s default
+      options.timeout = timeout || 20000;
+      options.requestTimeout = timeout || DEFAULT_REQUEST_TIMEOUT;
       options.useCamelCase = opt.useCamelCase || false;
       options.previewContent = opt.previewContent || false;
       options.session = opt.session;
@@ -231,53 +237,77 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       reqHeaders['X-Currency'] = currency;
     }
 
-    const response = await fetch(reqUrl, {
-      method: reqMethod,
-      headers: reqHeaders,
-      body: reqBody,
-      // Credentials and mode are only available in the browser
-      ...(!utils.isServer()
-        ? {
-            credentials: 'include',
-            mode: 'cors',
-          }
-        : undefined),
-    });
+    // Covers the response body too: a body that stops arriving is aborted
+    const timeout =
+      (opt && opt.timeout && parseInt(opt.timeout, 10)) ||
+      allOptions.requestTimeout ||
+      DEFAULT_REQUEST_TIMEOUT;
+    const abortController = new AbortController();
+    const timer = setTimeout(() => abortController.abort(), timeout);
 
-    const responseSession = response.headers.get('X-Session');
-
-    if (typeof responseSession === 'string' && session !== responseSession) {
-      // The session from init() is sent instead of the cookie: follow it
-      // unless the request sent another one or init() replaced it since
-      if (options.session && options.session === session) {
-        options.session = responseSession;
-      }
-
-      allOptions.setCookie('swell-session', responseSession);
-
-      if (
-        !sessionWarned &&
-        allOptions.setCookie === setCookie &&
-        utils.isServer()
-      ) {
-        sessionWarned = true;
-        console.warn(
-          'swell-js: the session token from the API is not saved: the default setCookie does nothing outside a browser. Requests without the token start a new session and cart. Pass cookie handlers: swell.create(store, key, { getCookie, setCookie })',
-        );
-      }
-    }
-
-    // Response could be text, json, or empty
+    let response;
     let result = null;
     try {
-      result = await response.text();
       try {
-        result = JSON.parse(result);
+        response = await fetch(reqUrl, {
+          method: reqMethod,
+          headers: reqHeaders,
+          body: reqBody,
+          signal: abortController.signal,
+          // Credentials and mode are only available in the browser
+          ...(!utils.isServer()
+            ? {
+                credentials: 'include',
+                mode: 'cors',
+              }
+            : undefined),
+        });
+      } catch (error) {
+        throw abortController.signal.aborted
+          ? utils.timeoutError(timeout)
+          : error;
+      }
+
+      const responseSession = response.headers.get('X-Session');
+
+      if (typeof responseSession === 'string' && session !== responseSession) {
+        // The session from init() is sent instead of the cookie: follow it
+        // unless the request sent another one or init() replaced it since
+        if (options.session && options.session === session) {
+          options.session = responseSession;
+        }
+
+        allOptions.setCookie('swell-session', responseSession);
+
+        if (
+          !sessionWarned &&
+          allOptions.setCookie === setCookie &&
+          utils.isServer()
+        ) {
+          sessionWarned = true;
+          console.warn(
+            'swell-js: the session token from the API is not saved: the default setCookie does nothing outside a browser. Requests without the token start a new session and cart. Pass cookie handlers: swell.create(store, key, { getCookie, setCookie })',
+          );
+        }
+      }
+
+      // Response could be text, json, or empty
+      try {
+        result = await response.text();
+        try {
+          result = JSON.parse(result);
+        } catch (err) {
+          // noop
+        }
       } catch (err) {
         // noop
       }
-    } catch (err) {
-      // noop
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (abortController.signal.aborted) {
+      throw utils.timeoutError(timeout);
     }
 
     if (result && result.error) {
