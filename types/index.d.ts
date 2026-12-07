@@ -152,14 +152,15 @@ export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
    *   URL), after the page's load, a headless storefront asks the store's
    *   rule (`GET /api/session/attribution`, with nothing of the page), then
    *   the shopper's stored choice when there is a visitor cookie, and sends
-   *   the landing only as far as both allow. A page without a click id or a
-   *   UTM tag sends nothing.
+   *   the landing only as far as both allow. Initializing an untagged page sends nothing.
+   *   An explicit choice still resolves an unknown route.
    * - `'wait'`: sends nothing before `consent.set()` on this page, then the
    *   landing the answer allows. Use it when the storefront's consent tool
    *   restores a stored choice. There is no timeout.
    * - `'off'`: never asks the rule, keeps nothing in `sessionStorage`, sends
    *   no `X-Visitor` with other calls, and sends no landing, also after
-   *   `consent.set()`, which sends the choice alone.
+   *   `consent.set()`, which sends the choice alone. On a Swell-hosted custom
+   *   domain use the page origin as `url` in this mode.
    */
   attribution?: 'auto' | 'wait' | 'off';
 }

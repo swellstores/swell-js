@@ -178,11 +178,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       },
     };
 
-    // A call may go without the session (`sendSession: false`)
-    const session =
-      allOptions.sendSession === false
-        ? undefined
-        : allOptions.session || allOptions.getCookie('swell-session');
+    const session = allOptions.session || allOptions.getCookie('swell-session');
     const locale = allOptions.locale || allOptions.getCookie('swell-locale');
     const cookieCurrency = allOptions.getCookie('swell-currency');
     const currency =

@@ -298,17 +298,6 @@ describe('api', () => {
       expect(fetch.mock.calls[2][1].headers).not.toHaveProperty('X-Visitor');
     });
 
-    it('should send no session when the call says so', async () => {
-      const cookies = { 'swell-session': 'session1' };
-      api.init('test', 'pk_test', { getCookie: (name) => cookies[name] });
-
-      await api.request('get', '/test', undefined, undefined, {
-        sendSession: false,
-      });
-
-      expect(fetch.mock.calls[0][1].headers).not.toHaveProperty('X-Session');
-    });
-
     it('should send the currency cookie as X-Currency', async () => {
       const cookies = { 'swell-currency': 'EUR' };
       api.init('test', 'pk_test', { getCookie: (name) => cookies[name] });

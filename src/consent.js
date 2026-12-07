@@ -203,19 +203,10 @@ function getLandingSummary(landing, { analytics, marketing }) {
  *   with more
  */
 function isLandingSent(key, { analytics, marketing }) {
-  return (sentLandings.get(key) || []).some(
-    (sent) => (sent.analytics || !analytics) && (sent.marketing || !marketing),
+  const sent = sentLandings.get(key);
+  return (
+    sent && (sent.analytics || !analytics) && (sent.marketing || !marketing)
   );
-}
-
-/**
- * @param {string} key the landing's key
- * @param {{analytics?: boolean, marketing?: boolean}} effective
- */
-function markLandingSent(key, { analytics, marketing }) {
-  const levels = sentLandings.get(key) || [];
-  levels.push({ analytics: Boolean(analytics), marketing: Boolean(marketing) });
-  sentLandings.set(key, levels);
 }
 
 /**
@@ -377,7 +368,14 @@ function methods(api, options) {
     }
 
     try {
-      if (new URL(window.location.href).hostname.endsWith(SWELL_DOMAIN)) {
+      const origin = new URL(window.location.href);
+      const [label] = origin.hostname.split('.');
+      if (
+        origin.protocol === 'https:' &&
+        !origin.port &&
+        origin.hostname === `${label}${SWELL_DOMAIN}` &&
+        label.split('--')[0] === page.store
+      ) {
         return 'origin';
       }
     } catch {
@@ -464,7 +462,7 @@ function methods(api, options) {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), options.timeout);
+    const timer = setTimeout(() => controller.abort(), options.requestTimeout);
     let response;
     let result;
 
@@ -517,14 +515,13 @@ function methods(api, options) {
    * @param {object} page
    * @param {string} route
    * @param {object} body
-   * @returns {Promise<object>} Swell's answer, without the visitor token
+   * @param {string} [directToken] the visitor whose permissions the call uses
+   * @returns {Promise<object>} Swell's answer, including any newly issued token
    */
-  async function putConsent(page, route, body) {
+  async function putConsent(page, route, body, directToken) {
     const direct = route === 'direct';
     // The store's own token on a headless storefront, never another store's
-    const visitor = direct
-      ? readCookie(getVisitorCookie(page)) || page.token
-      : readCookie(VISITOR_COOKIE);
+    const visitor = direct ? directToken : readCookie(VISITOR_COOKIE);
 
     const result = await api.request(
       'put',
@@ -551,19 +548,24 @@ function methods(api, options) {
       throw err;
     }
 
-    const { visitor: token, ...answer } = result;
+    const token = result.visitor;
 
     // Swell gives the token once it has written the record. A cookie that
     // can't be set doesn't fail the call
     if (direct && token && typeof token === 'string') {
+      page.token = token;
       writeVisitor(page, token);
     }
 
-    if (answer.capture === false && (direct || route === 'origin')) {
+    if (
+      result.capture === false &&
+      !page.ruleFailed &&
+      (direct || route === 'origin')
+    ) {
       keepRule(page, { capture: false, rule: null, route });
     }
 
-    return answer;
+    return result;
   }
 
   /**
@@ -574,11 +576,9 @@ function methods(api, options) {
    * @param {object} page
    * @param {string} route
    * @param {{analytics?: boolean, marketing?: boolean}} effective
-   * @param {boolean} [beforeAnswer] the automatic call on the `origin` route,
-   *   which Swell applies the rule to itself: the landing counts as sent with
-   *   the permissions of Swell's answer
+   * @param {string} [token] the visitor whose permissions allow the landing
    */
-  async function sendLanding(page, route, effective, beforeAnswer = false) {
+  async function sendLanding(page, route, effective, token) {
     const key = getLandingKey(page);
     const landing = getLandingSummary(page.landing, effective);
 
@@ -603,8 +603,11 @@ function methods(api, options) {
       }
     }
 
-    const answer = await putConsent(page, route, body);
-    markLandingSent(key, beforeAnswer ? answer.effective : effective);
+    const answer = await putConsent(page, route, body, token);
+    sentLandings.set(key, {
+      analytics: Boolean(effective.analytics && answer.effective.analytics),
+      marketing: Boolean(effective.marketing && answer.effective.marketing),
+    });
   }
 
   /**
@@ -622,70 +625,61 @@ function methods(api, options) {
   }
 
   /**
-   * The permissions of a direct landing before any answer on this page: the
-   * store's record of the visitor's choice, or the rule without a visitor.
-   *
+   * Resolve a direct visitor before using their choice or updating it.
+   * A scoped token can go straight on a choice PUT: the gateway merges that
+   * choice with its record. A legacy token must first belong to this store.
    * @param {object} page
-   * @returns {Promise<{analytics: boolean, marketing: boolean} | null>} null
-   *   when nothing goes now
+   * @param {boolean} forAnswer
    */
-  async function getKnownChoice(page) {
+  async function getDirectVisitor(page, forAnswer) {
     let token;
     let legacy;
 
     try {
-      token = options.getCookie(getVisitorCookie(page));
-      legacy = token ? undefined : options.getCookie(VISITOR_COOKIE);
+      token = options.getCookie(getVisitorCookie(page)) || page.token;
+      if (
+        forAnswer &&
+        (token || page.mode === 'off' || page.rule?.capture === false)
+      ) {
+        return { token };
+      }
+      if (!token) legacy = options.getCookie(VISITOR_COOKIE);
     } catch {
-      // A cookie that can't be read is no proof of a new visitor: there may
-      // be a token whose record holds a refusal. The step pauses, as for a
-      // token whose record is gone, and an answer goes without that record
-      page.unknownChoice = true;
-      return null;
+      return { token: page.token, unknown: !page.token };
     }
 
     if (!token && !legacy) {
-      // Under opt_in, the landing waits for consent.set()
-      return page.rule.rule === 'opt_out' ? ALL : null;
+      return { effective: page.rule?.rule === 'opt_out' ? ALL : null };
     }
-
-    if (isStopped(page)) {
-      return null;
+    if (!page.rule?.capture || (legacy && legacy === page.missingLegacy)) {
+      return { token, unknown: Boolean(legacy) };
     }
 
     let known;
-
     try {
       known = await getFromApi(page, '/session/consent', token || legacy);
     } catch {
-      // Skipped: the next landing asks again. A legacy token isn't sent
-      // with an answer, so its record's choice stays unknown to the gateway
-      page.unknownChoice = Boolean(legacy);
-      return null;
+      // The record may hold a refusal. A later explicit answer can retry.
+      return { token, unknown: Boolean(legacy) };
     }
 
     if (known.capture === false) {
       keepRule(page, { capture: false, rule: null, route: 'direct' });
-      return null;
     }
-
-    // Without the record, which may have held a refusal, the step pauses
-    // while the token lasts. The token is neither removed nor extended, and
-    // a legacy one goes nowhere else: it may be another store's
-    if (known.found !== true || !isConsentAnswer(known)) {
-      // The gateway denies what an answer leaves out for a token whose
-      // record is gone; an answer goes without a legacy token, so here
-      page.unknownChoice = Boolean(legacy);
-      return null;
+    if (
+      known.capture !== true ||
+      known.found !== true ||
+      !isConsentAnswer(known)
+    ) {
+      if (legacy && known.found === false) page.missingLegacy = legacy;
+      return { token, unknown: Boolean(legacy) };
     }
 
     if (legacy) {
-      // The store found its visitor: the token is the store's own now
       page.token = legacy;
       writeVisitor(page, legacy);
     }
-
-    return known.effective;
+    return { token: token || legacy, effective: known.effective };
   }
 
   /**
@@ -717,7 +711,7 @@ function methods(api, options) {
     // Swell serves the page and applies the rule itself
     if (route === 'origin') {
       if (page.rule?.capture !== false && !isStopped(page)) {
-        await sendLanding(page, route, ALL, true);
+        await sendLanding(page, route, ALL);
       }
       return;
     }
@@ -726,10 +720,11 @@ function methods(api, options) {
       return;
     }
 
-    const effective = await getKnownChoice(page);
+    if (isStopped(page)) return;
+    const { token, effective } = await getDirectVisitor(page, false);
 
     if (effective && !isStopped(page)) {
-      await sendLanding(page, route, effective);
+      await sendLanding(page, route, effective, token);
     }
   }
 
@@ -743,9 +738,8 @@ function methods(api, options) {
    *   a call without a choice: no landing follows it
    */
   async function sendAnswer(page, data, answer) {
-    // The route is decided before the choice goes. On an ad landing the
-    // store's rule tells it, without it the choice goes to the API host
-    if (page.landing && getRoute(page) === null) {
+    // A banner can change the hosted visitor's choice on an untagged page.
+    if (getRoute(page) === null) {
       await loadRule(page);
     }
 
@@ -753,14 +747,34 @@ function methods(api, options) {
     // A choice the store couldn't find may have been a refusal: what this
     // answer leaves out is denied rather than left to the region's rule, so
     // ad data goes only for the purposes the shopper allowed now
-    const choice =
-      answer !== null && page.unknownChoice
-        ? {
-            ...Object.fromEntries(PURPOSES.map((purpose) => [purpose, false])),
-            ...data,
-          }
-        : data;
-    const result = await putConsent(page, route, choice);
+    let visitor = {};
+    if (route === 'direct') {
+      visitor =
+        answer === null
+          ? { token: readCookie(getVisitorCookie(page)) || page.token }
+          : await getDirectVisitor(page, true);
+    }
+    const choice = visitor.unknown
+      ? {
+          ...Object.fromEntries(PURPOSES.map((purpose) => [purpose, false])),
+          ...data,
+        }
+      : data;
+    const { visitor: issued, ...result } = await putConsent(
+      page,
+      route,
+      choice,
+      visitor.token,
+    );
+    if (page.landing && answer !== null) {
+      // Revoking a purpose removes its stored data on the gateway. A later
+      // grant on this document can send that part of the landing again.
+      const sent = sentLandings.get(getLandingKey(page));
+      if (sent) {
+        if (!result.effective.analytics) sent.analytics = false;
+        if (!result.effective.marketing) sent.marketing = false;
+      }
+    }
 
     if (
       page.mode !== 'off' &&
@@ -774,7 +788,12 @@ function methods(api, options) {
       answer === answers
     ) {
       try {
-        await sendLanding(page, route, result.effective);
+        await sendLanding(
+          page,
+          route,
+          result.effective,
+          issued || visitor.token,
+        );
       } catch {
         // Swell has the choice: the landing is extra
       }
@@ -891,7 +910,7 @@ function methods(api, options) {
         landing: null,
         rule: null,
         ruleFailed: false,
-        // A legacy token the store found, while its cookie can't be set
+        // A confirmed visitor for this document when the cookie cannot be saved
         token: null,
       };
       current = page;
