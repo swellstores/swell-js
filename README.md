@@ -73,19 +73,30 @@ await swell.payment.createElements({
 
 ## Ad attribution
 
-When a store turns on Ad attribution in the dashboard, Swell attaches the ad click that brought the shopper (a click id such as `gclid` or `ttclid`, or UTM tags) to the order. Swell records it itself on the pages it serves. On a headless storefront swell-js sends it from the browser, only as far as the store's rule and the shopper's choice allow.
+Set `storefrontHosting` on both the browser and server clients before enabling Ad attribution in the dashboard. The storefront keeps this configuration when the merchant changes the dashboard setting. An SDK client initialized without it makes ordinary commerce requests and skips SDK attribution. Its browser consent API reports a configuration error if called.
 
-Call `swell.consent.set({ analytics, marketing, sale_of_data })` from the consent banner. It sends the shopper's choice alone, whatever the store's setting. On an ad landing, the landing the answer allows follows in a call of its own.
+| Hosting | Visitor cookie used for cart requests in the browser and on the server | Browser consent endpoint |
+| --- | --- | --- |
+| `'hosted'` | `swell-visitor`, set by Swell | `/api/session/consent` on the page’s origin, including custom domains |
+| `'headless'` | `swell-visitor-<store>`, set by swell-js after the API issues a token | `/api/session/consent` on the store’s public API, with browser credentials omitted |
 
-The `attribution` option of `init()` sets what swell-js sends by itself:
+Swell-hosted apps pass the public configuration returned by `getStorefrontConfig(context)` to both clients. Self-hosted storefronts set the option directly. On the server, supply cookie adapters for each shopper’s request.
 
-- `'auto'` (default): on a page whose URL has a click id or a UTM tag, after the page's load, swell-js asks for the store's rule (`GET /api/session/attribution`), a request with nothing of the page: no URL, referrer, cookies, session or visitor. If the store records no attribution, or the request fails, that is all. With a visitor cookie it then reads the shopper's stored choice (`GET /api/session/consent`). It sends the landing (`PUT /api/session/consent`) as far as the rule and the choice allow, and under an opt-in rule waits for `consent.set()`. Initializing an untagged page sends no attribution request. An explicit choice on that page still resolves the route if it is unknown.
-- `'wait'`: nothing before `consent.set()` on the page, then the landing the answer allows. For a consent tool that restores a stored choice. The SDK waits until the tool answers.
-- `'off'`: no rule check, nothing in `sessionStorage`, no `X-Visitor` on other calls. `consent.set()` sends the choice alone, and no landing follows. On a Swell-hosted custom domain, pass the page origin as the API `url` in this mode so the choice updates the hosted visitor.
+```js
+const config = { storefrontHosting: 'headless' };
+const browser = swell.create(storeId, publicKey, config);
+const server = swell.create(storeId, publicKey, { ...config, getCookie, setCookie });
+```
 
-A landing carries, with `analytics`, the origin and path of the page, the five tags `utm_source`, `utm_medium`, `utm_campaign`, `utm_content` and `utm_term`, the origin and path of an external referrer, and the names of the click ids. The click id values and, on a headless storefront, the ad platforms' cookies (`_fbp`, `_ttp` and others, read through `getCookie`) need `marketing`. No other query parameter, fragment or referrer query is sent.
+Call `browser.consent.set({ analytics, marketing, sale_of_data })` from the banner. The first request carries the explicit choices. Omitted purposes keep their stored values. On a tagged page, the SDK can then send a separate landing request with the data allowed by the gateway. A failed rule check suppresses the headless landing. The banner can still update the same visitor.
 
-On a headless storefront swell-js keeps the visitor token in the cookie `swell-visitor-<store>` (`Max-Age` 90 days, `SameSite=Lax`, `Secure` on https, written through `setCookie`) and sends it as `X-Visitor`. A legacy `swell-visitor` token is used on a direct write only after the store confirms it belongs to that shopper's record. If the record is missing, a partial choice grants only the purposes it explicitly allows. Swell keeps the visitor's record 90 days from its last update. The store's rule is kept for the browser tab five minutes, in `sessionStorage` under `swell-attribution:<API origin>:<public key>`. On pages Swell serves (`*.swell.store`, or a custom domain the store's rule names) the calls go to the page's own origin, where Swell sees the page's cookies and sets its `swell-visitor` cookie itself. With `url` on the page's origin or on a proxy, only `consent.set()` and its landing go, to the page's origin.
+The optional `attribution` setting controls collection.
+
+- **`auto`** (default) collects after page load. On a tagged headless page, the SDK requests the store’s capture and regional consent policy without cookies, session, visitor or referrer. With an existing visitor it then checks the stored choice. A failed check or missing visitor record pauses collection. On hosted pages, Swell applies the policy at the page’s origin. Untagged pages make no automatic attribution requests.
+- **`wait`** defers collection until the banner supplies an explicit choice on this document. Use this when the banner restores a saved preference.
+- **`off`** sends explicit choices only. It skips landing collection, the policy cache and automatic `X-Visitor` headers on regular requests.
+
+A headless landing with analytics permission includes the origin, path, five standard UTM tags, origin and path of an external referrer, and click ID names. Marketing permission allows click ID values and supported advertising cookies. The headless visitor cookie lasts 90 days after a write. The browser caches the capture rule for up to five minutes per storefront and API configuration.
 
 ## Deprecated
 

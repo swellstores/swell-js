@@ -283,7 +283,10 @@ describe('api', () => {
 
     it('should send the visitor the call names, or none', async () => {
       const cookies = { 'swell-visitor': 'cookie-token' };
-      api.init('test', 'pk_test', { getCookie: (name) => cookies[name] });
+      api.init('test', 'pk_test', {
+        storefrontHosting: 'hosted',
+        getCookie: (name) => cookies[name],
+      });
 
       await api.request('get', '/test');
       await api.request('get', '/test', undefined, undefined, {

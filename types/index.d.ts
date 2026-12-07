@@ -144,23 +144,14 @@ export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
    * challenge times out or fails.
    */
   getCaptchaToken?: () => Promise<string | null | undefined>;
-  /**
-   * What swell-js sends for ad attribution by itself, in the browser.
-   * `consent.set()` always sends the shopper's choice, whatever the mode.
-   *
-   * - `'auto'` (default): on an ad landing (a click id or a UTM tag in the
-   *   URL), after the page's load, a headless storefront asks the store's
-   *   rule (`GET /api/session/attribution`, with nothing of the page), then
-   *   the shopper's stored choice when there is a visitor cookie, and sends
-   *   the landing only as far as both allow. Initializing an untagged page sends nothing.
-   *   An explicit choice still resolves an unknown route.
-   * - `'wait'`: sends nothing before `consent.set()` on this page, then the
-   *   landing the answer allows. Use it when the storefront's consent tool
-   *   restores a stored choice. There is no timeout.
-   * - `'off'`: never asks the rule, keeps nothing in `sessionStorage`, sends
-   *   no `X-Visitor` with other calls, and sends no landing, also after
-   *   `consent.set()`, which sends the choice alone. On a Swell-hosted custom
-   *   domain use the page origin as `url` in this mode.
+  /** Configure attribution on both the browser and SSR client. Hosted storefronts
+   * use the gateway's swell-visitor cookie. Headless storefronts use only
+   * swell-visitor-<store>. Omit to use the SDK without attribution.
+   */
+  storefrontHosting?: 'hosted' | 'headless';
+  /** On configured storefronts, auto collects permitted tagged landings after
+   * load. Wait defers collection until consent.set(). Off sends only explicit
+   * choices and omits the visitor header on ordinary requests.
    */
   attribution?: 'auto' | 'wait' | 'off';
 }
