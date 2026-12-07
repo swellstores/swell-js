@@ -15,6 +15,23 @@ Universal JavaScript client for Swell's Frontend API, providing client-safe acce
 
 [Swell](https://www.swell.is) is an ecommerce platform with subscriptions and B2B pricing built in. Run your store on a Swell theme, or [go headless](https://www.swell.is/headless-commerce) with its APIs.
 
+## On a server
+
+`swell.init()` sets up one client for the whole process, so on a server all requests would share one shopper's session and cart. Create a client for each request with `swell.create()` and give it that request's cookies:
+
+```js
+import swell from 'swell-js';
+
+// `cookies` is the framework's cookie store for the current request
+const client = swell.create('<store-id>', '<public-key>', {
+  getCookie: (name) => cookies.get(name)?.value,
+  setCookie: (name, value) =>
+    cookies.set(name, value, { path: '/', sameSite: 'lax', maxAge: 604800 }),
+});
+```
+
+Without these handlers the client can't save the session token the API returns, so every call starts a new session with an empty cart, and the client warns once. Catalog reads need no session. Rules for render passes, caching and static pages: [Clients and sessions](https://github.com/swellstores/skills/blob/main/skills/swell-frontend-api/references/clients-sessions.md).
+
 ## Checkout payments
 
 Besides `createElements`, `tokenize` and `handleRedirect` (see the documentation), `swell.payment` offers helpers a checkout page needs:
