@@ -82,6 +82,12 @@ describe('currency', () => {
       fetch.mockResponseOnce(() => settings.then((s) => JSON.stringify(s)));
     });
 
+    // Settle the settings request a test left pending, with its timeout
+    afterEach(async () => {
+      resolveSettings(mockSettingState);
+      await api.settings.get();
+    });
+
     async function loadSettings() {
       resolveSettings(mockSettingState);
       await api.settings.get();
