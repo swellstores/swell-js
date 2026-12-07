@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- `init()` option `attribution: 'auto' | 'wait' | 'off'`, what swell-js sends for ad attribution by itself. `'auto'` (default) sends an ad landing as far as the store's rule and the shopper's known choice allow; `'wait'` sends nothing before `consent.set()` on the page; `'off'` never checks the rule, keeps nothing in `sessionStorage` and sends no `X-Visitor`, and `consent.set()` then sends the choice alone. See the README.
+- `request()` takes per-call `credentials`, `referrerPolicy`, `visitor` (the `X-Visitor` token, `null` for none) and `sendSession: false`.
+
+### Changed
+
+- Ad attribution on a headless storefront asks before it sends. On a page with a click id or one of the five UTM tags, swell-js first asks for the store's rule (`GET /api/session/attribution`), without the page's URL, referrer, cookies, session or visitor; the answer is kept for the tab five minutes. Then, with a visitor cookie, it reads the shopper's stored choice (`GET /api/session/consent`). It sends the landing only as far as both allow, and nothing when the store records no attribution or a check fails. A page without a click id or a UTM tag sends no attribution request. The gateway needs these two endpoints: with an older one, swell-js records no landing by itself.
+- The route of consent calls is decided before anything is sent: the page's origin for pages Swell serves (`*.swell.store`, or a custom domain the store's rule names), for an API on the page's origin and for a proxy; the store's API host, without cookies, for a headless storefront. There is no trial call to the storefront's origin and no switch from it to the API host.
+- `consent.set()` sends the choice alone, without the landing, referrer, click ids or ad cookies, whatever the store's setting. The landing the answer allows follows in a call of its own, once for each level of permissions, and not when the store records no attribution.
+- A landing is reduced in the browser before it is sent: with `analytics`, the page's origin and path, the five UTM tags, the origin and path of an external referrer and the click id names (`landing.click_ids`); with `marketing`, the click id values and, on a headless storefront, the ad cookies. No other query parameter, fragment or referrer query goes. Ad cookies are read only then.
+- The visitor cookie of a headless storefront is the store's own, `swell-visitor-<store>`, written only when Swell's answer gives the token (90 days). A `swell-visitor` cookie of swell-js 5.11 or 5.12 becomes the store's once the store finds its record, and is otherwise not sent to the API host. While the record of a token is gone, landings pause; the token is neither removed nor extended.
+- `X-Visitor` on other calls: the store's token on a headless storefront, none once the tab knows the store records no attribution, none with `attribution: 'off'`; `swell-visitor` on pages Swell serves, with the API on the page's origin, and on a proxy.
+- Consent and landing calls go with `referrerPolicy: 'strict-origin'`. The `sessionStorage` flags `swell-consent-direct:` and `swell-consent-off:` of 5.12 are no longer read or written.
+
 ### Fixed
 
 - API requests honor the `timeout` option of `init()` and `create()`: a request that doesn't complete in time, response body included, rejects with `Request timed out after N seconds` (`code: 'timeout'`) instead of waiting forever. Without the option, API requests time out after 60 seconds; card tokenization keeps its 20 seconds. A `timeout` already set for card tokenization now applies to API requests too. The vault's timeout error also gets `code: 'timeout'`.
