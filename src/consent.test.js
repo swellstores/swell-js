@@ -977,6 +977,47 @@ describe('attribution on a headless storefront', () => {
       );
     });
 
+    it('should deny what an answer leaves out once the store did not find it', async () => {
+      setPage({ cookies: { ...AD_COOKIES, 'swell-visitor': LEGACY } });
+      // The gateway's opt_out: a purpose left out is allowed
+      serve({
+        put: (body) =>
+          consentAnswer({
+            analytics: body.analytics ?? true,
+            marketing: body.marketing ?? true,
+          }),
+      });
+
+      const client = create();
+      await settle();
+      await client.consent.set({ analytics: true });
+
+      const puts = calls().filter(({ method }) => method === 'PUT');
+      expect(puts[0].body).toEqual({
+        analytics: true,
+        marketing: false,
+        sale_of_data: false,
+        direct: true,
+      });
+      // The landing has the visit, never the click's value or the ad cookies
+      expect(puts).toHaveLength(2);
+      expect(JSON.stringify(puts[1])).not.toMatch(/ttp-secret|fb\.1\.secret/);
+      expect(puts[1].body).not.toHaveProperty('cookies');
+    });
+
+    it('should leave a store token’s missing record to the gateway', async () => {
+      setPage({ cookies: { 'swell-visitor-test': TOKEN } });
+      serve();
+
+      const client = create();
+      await settle();
+      await client.consent.set({ analytics: true });
+
+      const puts = calls().filter(({ method }) => method === 'PUT');
+      expect(puts[0].body).toEqual({ analytics: true, direct: true });
+      expect(puts[0].headers['X-Visitor']).toBe(TOKEN);
+    });
+
     it('should not send it before the store found it', async () => {
       setPage({
         landing: `${PAGE}/products`,
@@ -1404,6 +1445,20 @@ describe('visitor header', () => {
       'S'.repeat(43),
       undefined,
     ]);
+  });
+
+  it('should call the cookie adapter as a method of the options, as before', async () => {
+    const jars = { test: { 'swell-visitor-test': TOKEN } };
+
+    await api
+      .create('test', 'pk_test', {
+        getCookie(name) {
+          return jars[this.store][name];
+        },
+      })
+      .cart.get();
+
+    expect(calls()[0].headers['X-Visitor']).toBe(TOKEN);
   });
 
   it('should send no X-Visitor without the cookie', async () => {

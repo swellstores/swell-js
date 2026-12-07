@@ -303,13 +303,14 @@ function methods(api, options) {
 
   /**
    * @param {string} name
-   * @param {(name: string) => string | undefined} [getCookie] the cookie
-   *   adapter, the client's by default
+   * @param {{getCookie: (name: string) => string | undefined}} [holder] the
+   *   options with the cookie adapter, the client's by default. The adapter
+   *   is called as their method, as `request()` always did: one may use `this`
    * @returns {string | undefined}
    */
-  function readCookie(name, getCookie = options.getCookie) {
+  function readCookie(name, holder = options) {
     try {
-      return getCookie(name) || undefined;
+      return holder.getCookie(name) || undefined;
     } catch {
       // The page's cookie adapter can't read here
       return undefined;
@@ -638,7 +639,8 @@ function methods(api, options) {
     } catch {
       // A cookie that can't be read is no proof of a new visitor: there may
       // be a token whose record holds a refusal. The step pauses, as for a
-      // token whose record is gone
+      // token whose record is gone, and an answer goes without that record
+      page.unknownChoice = true;
       return null;
     }
 
@@ -656,7 +658,9 @@ function methods(api, options) {
     try {
       known = await getFromApi(page, '/session/consent', token || legacy);
     } catch {
-      // Skipped: the next landing asks again
+      // Skipped: the next landing asks again. A legacy token isn't sent
+      // with an answer, so its record's choice stays unknown to the gateway
+      page.unknownChoice = Boolean(legacy);
       return null;
     }
 
@@ -669,6 +673,9 @@ function methods(api, options) {
     // while the token lasts. The token is neither removed nor extended, and
     // a legacy one goes nowhere else: it may be another store's
     if (known.found !== true || !isConsentAnswer(known)) {
+      // The gateway denies what an answer leaves out for a token whose
+      // record is gone; an answer goes without a legacy token, so here
+      page.unknownChoice = Boolean(legacy);
       return null;
     }
 
@@ -743,7 +750,17 @@ function methods(api, options) {
     }
 
     const route = getRoute(page) || 'direct';
-    const result = await putConsent(page, route, data);
+    // A choice the store couldn't find may have been a refusal: what this
+    // answer leaves out is denied rather than left to the region's rule, so
+    // ad data goes only for the purposes the shopper allowed now
+    const choice =
+      answer !== null && page.unknownChoice
+        ? {
+            ...Object.fromEntries(PURPOSES.map((purpose) => [purpose, false])),
+            ...data,
+          }
+        : data;
+    const result = await putConsent(page, route, choice);
 
     if (
       page.mode !== 'off' &&
@@ -829,7 +846,7 @@ function methods(api, options) {
      */
     visitor(call = options) {
       const page = current;
-      const read = (name) => readCookie(name, call.getCookie);
+      const read = (name) => readCookie(name, call);
 
       if (!page || page.mode === 'off') {
         return undefined;
