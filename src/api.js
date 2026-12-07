@@ -234,7 +234,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
     const visitor =
       allOptions.visitor !== undefined
         ? allOptions.visitor
-        : attribution.visitor(allOptions);
+        : attribution.visitor(allOptions, reqUrl);
     if (visitor) {
       reqHeaders['X-Visitor'] = visitor;
     }

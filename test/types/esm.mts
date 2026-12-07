@@ -59,7 +59,10 @@ export const consent: Promise<Consent> = client.consent.set({
   marketing: true,
   sale_of_data: false,
 });
+// @ts-expect-error A choice is required.
 void client.consent.set();
+// @ts-expect-error An empty object contains no choices.
+void client.consent.set({});
 // @ts-expect-error A snake_case client passes sale_of_data.
 void client.consent.set({ saleOfData: false });
 const camelClient: SwellClient<'camel'> = swell.create('store', 'pk_test', {
@@ -68,11 +71,13 @@ const camelClient: SwellClient<'camel'> = swell.create('store', 'pk_test', {
 export const consentCamel: Promise<ConsentCamel> = camelClient.consent.set({
   saleOfData: false,
 });
+// @ts-expect-error A camelCase client also requires a choice.
+void camelClient.consent.set({});
 export const saleOfData: Promise<boolean> = camelClient.consent
-  .set()
+  .set({ analytics: false })
   .then((result) => result.effective.saleOfData && result.saleOfData !== null);
 // @ts-expect-error A camelCase client gets saleOfData back.
-void camelClient.consent.set().then((result) => result.sale_of_data);
+void camelClient.consent.set({ analytics: false }).then((result) => result.sale_of_data);
 export const taxCode: Promise<string | undefined> = camelClient.cart
   .getShippingRates()
   .then((rating) => rating?.services?.[0]?.taxCode);

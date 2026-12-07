@@ -1013,17 +1013,14 @@ describe('attribution on a headless storefront', () => {
       serve();
       const client = create();
 
-      await client.consent.set({});
+      await expect(client.consent.set({})).rejects.toThrow(TypeError);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(page.getCookie).not.toHaveBeenCalled();
       listeners.load();
       await settle();
 
-      expect(urls()).toEqual([
-        `PUT ${API_CONSENT}`,
-        `GET ${API_RULE}`,
-        `PUT ${API_CONSENT}`,
-      ]);
-      expect(calls()[0].body).toEqual({ direct: true });
-      expect(calls()[2].body.landing.url).toContain(page.click);
+      expect(urls()).toEqual([`GET ${API_RULE}`, `PUT ${API_CONSENT}`]);
+      expect(calls()[1].body.landing.url).toContain(page.click);
     });
   });
 });
@@ -1066,27 +1063,27 @@ describe("attribution with `attribution: 'wait'`", () => {
     expect(sent()).not.toContain(page.click);
   });
 
-  it('should keep waiting after a call without a choice', async () => {
-    // Without an answer, the gateway allows everything under opt_out
-    serve({ put: consentAnswer({ analytics: true, marketing: true }) });
-    const client = create({ attribution: 'wait' });
-
-    await client.consent.set();
-    await client.consent.set({});
-    await client.consent.set({ analytics: 'yes', other: true });
-    await settle();
-
-    expect(calls().map(({ body }) => body)).toEqual([
-      { direct: true },
-      { direct: true },
-      { direct: true },
-    ]);
-    expect(sent()).not.toContain(page.click);
-
-    await client.consent.set({ analytics: true, marketing: true });
-
-    expect(calls()[5].body.landing.url).toContain(page.click);
-  });
+  it.each(['wait', 'off'])(
+    'rejects empty choices locally in %s mode',
+    async (attribution) => {
+      setPage({ cookies: { 'swell-visitor-test': TOKEN } });
+      const client = create({ attribution });
+      for (const input of [
+        undefined,
+        {},
+        null,
+        { analytics: 'yes', other: true },
+      ]) {
+        await expect(client.consent.set(input)).rejects.toThrow(TypeError);
+      }
+      expect(fetch).not.toHaveBeenCalled();
+      expect(page.getCookie).not.toHaveBeenCalled();
+      await client.consent.set({ marketing: true });
+      expect(calls()[0].body).toEqual({ direct: true, marketing: true });
+      expect(calls()[0].headers['X-Visitor']).toBe(TOKEN);
+      expect(Boolean(calls().at(-1).body.landing)).toBe(attribution === 'wait');
+    },
+  );
 
   it('should release the consent queue after a stalled landing response body', async () => {
     hang(API_CONSENT, {
@@ -1352,15 +1349,37 @@ describe('storefront hosting', () => {
 
     await get({ getCookie });
     await get({ getCookie, store: 'other' });
+    await get({ getCookie, key: 'pk_other' });
+    await get({ getCookie, url: 'https://other.swell.store' });
+    await get({ getCookie, fullUrl: 'https://other.swell.store/api/cart' });
     delete cookies['swell-visitor-test'];
     await get({ getCookie });
     await get({ getCookie: () => undefined });
 
     expect(calls().map(({ headers }) => headers['X-Visitor'])).toEqual([
       'R'.repeat(43),
-      'O'.repeat(43),
       undefined,
       undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('restricts a visitor to the configured API path on a shared host', async () => {
+    const client = api.create('test', 'pk_test', {
+      storefrontHosting: 'headless',
+      url: 'https://api.example/shops/test',
+      getCookie: (name) => (name === 'swell-visitor-test' ? TOKEN : undefined),
+    });
+    const get = (fullUrl) =>
+      client.request('get', '/cart', undefined, undefined, { fullUrl });
+    await get('https://api.example/shops/test-copy/api/cart');
+    await get('https://api.example/shops/test/api/cart');
+    expect(calls().map(({ headers }) => headers['X-Visitor'])).toEqual([
+      undefined,
+      TOKEN,
     ]);
   });
 
@@ -1434,6 +1453,56 @@ describe('the lifetime of a storefront client', () => {
     ]);
     expect(sent()).not.toContain(page.click);
   });
+
+  it('keeps an in-flight refusal for the next partial choice after same-store init', async () => {
+    setPage();
+    const refusal = later();
+    fetch.mockResponseOnce(refusal.response);
+    const client = create({ attribution: 'wait' });
+    const first = client.consent.set({ analytics: false, marketing: false });
+    await settle();
+    expect(calls()).toHaveLength(1);
+    client.init('test', 'pk_test', {
+      storefrontHosting: 'headless',
+      attribution: 'wait',
+      getCookie: page.getCookie,
+      setCookie: page.setCookie,
+    });
+    serve({ put: consentAnswer({ analytics: true, marketing: false }) });
+    const next = client.consent.set({ analytics: true });
+    refusal.resolve(consentAnswer({ marketing: false }, { visitor: TOKEN }));
+    await Promise.all([first, next]);
+    expect(calls()[1].headers['X-Visitor']).toBe(TOKEN);
+    expect(calls().at(-1).body.landing.click_ids).toEqual(['ttclid']);
+    expect(sent()).not.toContain(page.click);
+  });
+
+  it.each([false, true])(
+    'returns the visit date only for the same document (camelCase %s)',
+    async (useCamelCase) => {
+      const date = '2026-12-01T10:00:00.123Z';
+      setPage();
+      const put = (body) => {
+        if (body.landing)
+          return consentAnswer({ analytics: true }, { visit_date: date });
+        return consentAnswer({ analytics: true, marketing: body.marketing });
+      };
+      serve({ put });
+      const client = create({ attribution: 'wait', useCamelCase });
+      await client.consent.set({ marketing: false });
+      await client.consent.set({ marketing: true });
+      setPage();
+      await create({ attribution: 'wait', useCamelCase }).consent.set({
+        marketing: true,
+      });
+      const visits = calls().filter((call) => call.body?.landing);
+      expect(visits.map((call) => call.body.landing.previous_visit)).toEqual([
+        undefined,
+        date,
+        undefined,
+      ]);
+    },
+  );
 
   it('discards a late rule after reinitialization in off mode', async () => {
     setPage();

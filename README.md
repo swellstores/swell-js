@@ -88,7 +88,7 @@ const browser = swell.create(storeId, publicKey, config);
 const server = swell.create(storeId, publicKey, { ...config, getCookie, setCookie });
 ```
 
-Call `browser.consent.set({ analytics, marketing, sale_of_data })` from the banner. The first request carries the explicit choices. Omitted purposes keep their stored values. On a tagged page, the SDK can then send a separate landing request with the data allowed by the gateway. A failed rule check suppresses the headless landing. The banner can still update the same visitor.
+Call `browser.consent.set({ analytics, marketing, sale_of_data })` from the banner. Pass at least one boolean choice. An empty choice rejects locally with a `TypeError`. The first request carries the explicit choices. Omitted purposes keep their stored values. On a tagged page, the SDK can then send a separate landing request with the data allowed by the gateway. A failed rule check suppresses the headless landing. The banner can still update the same visitor.
 
 The optional `attribution` setting controls collection.
 

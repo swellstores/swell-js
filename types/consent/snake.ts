@@ -1,16 +1,13 @@
-/** The shopper's answers; purposes left out stay as they are */
-export interface ConsentInput {
-  analytics?: boolean;
-  marketing?: boolean;
-  sale_of_data?: boolean;
-}
-
 /** What the answers allow, after the region's rule and GPC */
 export interface ConsentEffective {
   analytics: boolean;
   marketing: boolean;
   sale_of_data: boolean;
 }
+
+/** A banner supplies at least one choice. Omitted purposes keep their answers. */
+export type ConsentInput = Partial<ConsentEffective> &
+  ({ analytics: boolean } | { marketing: boolean } | { sale_of_data: boolean });
 
 export interface Consent {
   analytics: boolean | null;

@@ -160,7 +160,7 @@ function getReferrer(host) {
  *
  * @param {NonNullable<ReturnType<typeof readLanding>>} landing
  * @param {{analytics?: boolean, marketing?: boolean}} effective
- * @returns {{url: string, referrer: string, click_ids?: string[]} | null}
+ * @returns {{url: string, referrer: string, click_ids?: string[], previous_visit?: string} | null}
  *   null when the permissions allow nothing of the landing
  */
 function getLandingSummary(landing, { analytics, marketing }) {
@@ -352,7 +352,9 @@ function methods(api, options) {
       error.code = 'not_swell';
       throw error;
     }
-    if (current !== page) return result;
+    // A repeat init for this document and storefront shares the visitor and
+    // its write queue. The next partial choice needs the token just issued.
+    if (current?.state !== page.state) return result;
 
     if (page.headless && typeof result.visitor === 'string' && result.visitor) {
       try {
@@ -387,6 +389,14 @@ function methods(api, options) {
     }
     const landing = getLandingSummary(page.landing, effective);
     if (!landing) return;
+    if (
+      sent?.analytics &&
+      sent.visitDate &&
+      effective.analytics &&
+      effective.marketing
+    ) {
+      landing.previous_visit = sent.visitDate;
+    }
     const body = { landing };
     if (page.headless && effective.marketing) {
       const cookies = {};
@@ -401,10 +411,11 @@ function methods(api, options) {
       if (Object.keys(cookies).length) body.cookies = cookies;
     }
     const result = await put(page, body, token);
-    if (page === current) {
+    if (current?.state === page.state) {
       page.state.sent = {
         analytics: Boolean(effective.analytics && result.effective.analytics),
         marketing: Boolean(effective.marketing && result.effective.marketing),
+        visitDate: result.visit_date ?? result.visitDate,
       };
     }
   }
@@ -449,7 +460,7 @@ function methods(api, options) {
     const token = readToken(page);
     const { visitor, ...result } = await put(page, data, token);
     const active = () => page === current && revision === page.state.revision;
-    if (current !== page || revision === null) return result;
+    if (current?.state !== page.state) return result;
 
     const { effective } = result;
     if (page.state.sent) {
@@ -496,17 +507,44 @@ function methods(api, options) {
       const data = {};
       for (const purpose of PURPOSES) {
         const camel = purpose.replace(/_(\w)/g, (_m, c) => c.toUpperCase());
-        const value = consent[purpose] ?? consent[camel];
+        const value = consent?.[purpose] ?? consent?.[camel];
         if (typeof value === 'boolean') data[purpose] = value;
       }
-      const revision = Object.keys(data).length ? ++page.state.revision : null;
+      if (!Object.keys(data).length) {
+        return Promise.reject(
+          new TypeError(
+            'Consent requires a boolean choice for at least one purpose',
+          ),
+        );
+      }
+      const revision = ++page.state.revision;
       return enqueue(page.state, () => sendAnswer(page, data, revision));
     },
 
-    visitor(call = options) {
+    visitor(call, requestUrl) {
       const page = current;
-      if (!page || page.mode === 'off') return undefined;
+      if (
+        !page ||
+        page.mode === 'off' ||
+        call.store !== page.store ||
+        call.key !== page.key
+      ) {
+        return undefined;
+      }
       try {
+        const href =
+          typeof window !== 'undefined' ? window.location?.href : undefined;
+        const apiUrl = new URL(page.url, href);
+        const target = new URL(requestUrl, href);
+        if (
+          target.origin !== apiUrl.origin ||
+          (target.pathname !== apiUrl.pathname &&
+            !target.pathname.startsWith(
+              apiUrl.pathname.replace(/\/$/, '') + '/',
+            ))
+        ) {
+          return undefined;
+        }
         if (
           page.headless &&
           page.state &&
@@ -514,9 +552,7 @@ function methods(api, options) {
         ) {
           return undefined;
         }
-        return (
-          call.getCookie(visitorCookie(page.hosting, call.store)) || undefined
-        );
+        return call.getCookie(page.cookie) || undefined;
       } catch {
         return undefined;
       }
@@ -527,7 +563,7 @@ function methods(api, options) {
       current = null;
       if (hosting !== 'hosted' && hosting !== 'headless') return;
       const page = {
-        hosting,
+        store: options.store,
         headless: hosting === 'headless',
         cookie: visitorCookie(hosting, options.store),
         mode: getMode(options.attribution),

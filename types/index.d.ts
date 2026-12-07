@@ -556,13 +556,14 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
   consent: {
     /**
      * Records the shopper's consent for attribution. Call it from the
-     * storefront's consent banner; purposes left out stay as they are.
+     * storefront's consent banner. Supply at least one boolean purpose.
+     * Purposes left out stay as they are.
      * Sends the choice alone, then, on an ad landing, the landing the answer
      * allows (not with `attribution: 'off'`). Browser only: it calls the
      * storefront's own origin when Swell serves it, or the store's API host
      * on a headless storefront.
      */
-    set(consent?: ConsentInputCase[C]): Promise<ConsentCase[C]>;
+    set(consent: ConsentInputCase[C]): Promise<ConsentCase[C]>;
   };
 
   functions: {
