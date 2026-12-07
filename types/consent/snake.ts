@@ -10,6 +10,8 @@ export type ConsentInput = Partial<ConsentEffective> &
   ({ analytics: boolean } | { marketing: boolean } | { sale_of_data: boolean });
 
 export interface Consent {
+  /** True when the choice is stored. False when capture is disabled. */
+  saved: boolean;
   analytics: boolean | null;
   marketing: boolean | null;
   sale_of_data: boolean | null;

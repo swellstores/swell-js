@@ -324,8 +324,65 @@ function methods(api, options) {
     return rule;
   }
 
-  function readToken(page) {
-    return options.getCookie(page.cookie) || page.state.token;
+  function readToken(page, call = options) {
+    return (
+      call.getCookie(page.cookie) || page.state?.tokens?.get(call.getCookie)
+    );
+  }
+
+  // Coordinate only the permission lookup or choice and dispatch of its landing.
+  // Optional landing responses settle outside the lock, so a slow response
+  // cannot hold up another tab's banner. The lock stores no visitor data.
+  async function withVisitorLock(page, work) {
+    let acquired = false;
+    let timer;
+    try {
+      const locks = page.headless && window.navigator?.locks;
+      if (locks) {
+        const controller = new AbortController();
+        timer = setTimeout(() => controller.abort(), page.timeout);
+        return await locks.request(
+          page.cookie,
+          { signal: controller.signal },
+          () => {
+            acquired = true;
+            clearTimeout(timer);
+            return work(true);
+          },
+        );
+      }
+    } catch (error) {
+      if (acquired || error.name !== 'SecurityError') throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    return work(false);
+  }
+
+  // Compare the identity used for the request before accepting its response.
+  function acceptVisitor(page, previous, visitor) {
+    if (!page.headless) return true;
+    if (current?.state !== page.state || readToken(page) !== previous)
+      return false;
+    if (!visitor) return true;
+    try {
+      options.setCookie(page.cookie, visitor, {
+        path: '/',
+        'max-age': VISITOR_MAX_AGE,
+        samesite: 'lax',
+        ...(window.location.protocol === 'https:' ? { secure: true } : {}),
+      });
+    } catch {
+      // A read-only adapter can still carry the visitor in this document.
+    }
+    const stored = options.getCookie(page.cookie);
+    if (stored) {
+      page.state.tokens?.delete(options.getCookie);
+      return stored === visitor;
+    }
+    page.state.tokens ??= new WeakMap();
+    page.state.tokens.set(options.getCookie, visitor);
+    return true;
   }
 
   async function put(page, body, visitor) {
@@ -347,30 +404,13 @@ function methods(api, options) {
       },
     );
 
-    if (!isConsentAnswer(result)) {
+    if (
+      !isConsentAnswer(result) ||
+      (result.visitor != null && typeof result.visitor !== 'string')
+    ) {
       const error = new Error('Swell did not answer the consent call');
       error.code = 'not_swell';
       throw error;
-    }
-    // A repeat init for this document and storefront shares the visitor and
-    // its write queue. The next partial choice needs the token just issued.
-    if (current?.state !== page.state) return result;
-
-    if (page.headless && typeof result.visitor === 'string' && result.visitor) {
-      try {
-        options.setCookie(page.cookie, result.visitor, {
-          path: '/',
-          'max-age': VISITOR_MAX_AGE,
-          samesite: 'lax',
-          ...(window.location.protocol === 'https:' ? { secure: true } : {}),
-        });
-        page.state.token =
-          options.getCookie(page.cookie) === result.visitor
-            ? undefined
-            : result.visitor;
-      } catch {
-        page.state.token = result.visitor;
-      }
     }
     if (result.capture === false) {
       keepRule(page, { capture: false, rule: null });
@@ -379,7 +419,11 @@ function methods(api, options) {
   }
 
   async function sendLanding(page, effective, token) {
-    const sent = page.state.sent;
+    if (page.headless && readToken(page) !== token) return;
+    const sent =
+      !page.headless || page.state.sent?.token === token
+        ? page.state.sent
+        : null;
     if (
       sent &&
       (sent.analytics || !effective.analytics) &&
@@ -411,13 +455,38 @@ function methods(api, options) {
       if (Object.keys(cookies).length) body.cookies = cookies;
     }
     const result = await put(page, body, token);
-    if (current?.state === page.state) {
+    if (
+      current?.state === page.state &&
+      (await withVisitorLock(page, () =>
+        acceptVisitor(page, token, result.visitor),
+      ))
+    ) {
       page.state.sent = {
+        token: result.visitor || token,
         analytics: Boolean(effective.analytics && result.effective.analytics),
         marketing: Boolean(effective.marketing && result.effective.marketing),
         visitDate: result.visit_date ?? result.visitDate,
       };
     }
+  }
+
+  async function withLandingPermission(page, decide) {
+    let pending;
+    const result = await withVisitorLock(page, (locked) =>
+      decide((permissions, token) => {
+        // With a shared cookie, another tab can revoke the same token while
+        // a permission response is in flight. A document-only token is private.
+        if (
+          page.headless &&
+          !locked &&
+          page.state.tokens?.get(options.getCookie) !== token
+        )
+          return;
+        pending = sendLanding(page, permissions, token).catch(() => undefined);
+      }),
+    );
+    await pending;
+    return result;
   }
 
   async function collect(page) {
@@ -432,35 +501,58 @@ function methods(api, options) {
       const rule = await getRule(page);
       if (!active() || !rule?.capture) return;
       const token = readToken(page);
-      let effective = rule.rule === 'opt_out' ? ALL : null;
-      if (token) {
-        const known = await getFromApi(page, '/session/consent', token);
-        if (!active()) return;
-        if (known.capture === false) {
-          keepRule(page, { capture: false, rule: null });
-        }
-        if (
-          known.capture !== true ||
-          known.found !== true ||
-          !isConsentAnswer(known)
-        ) {
-          return;
-        }
-        effective = known.effective;
+      if (!token) {
+        if (rule.rule === 'opt_out') await sendLanding(page, ALL, token);
+      } else {
+        await withLandingPermission(page, async (dispatch) => {
+          if (!active() || readToken(page) !== token) return;
+          const known = await getFromApi(page, '/session/consent', token);
+          if (!active()) return;
+          if (known.capture === false) {
+            keepRule(page, { capture: false, rule: null });
+          }
+          if (
+            known.capture === true &&
+            known.found === true &&
+            isConsentAnswer(known)
+          ) {
+            dispatch(known.effective, token);
+          }
+        });
       }
-      if (effective) await sendLanding(page, effective, token);
     }
     if (active()) state.collected = true;
   }
 
-  async function sendAnswer(page, data, revision) {
+  async function sendAnswer(page, data, revision, dispatch, retry = true) {
     if (current !== page) {
       throw new Error('Storefront was reinitialized before consent was sent');
     }
     const token = readToken(page);
-    const { visitor, ...result } = await put(page, data, token);
+    const { visitor, landing, ...result } = await put(page, data, token);
+    if (result.saved === false && result.capture === false) return result;
+    if (result.saved !== true || (page.headless && !token && !visitor)) {
+      throw new Error('Swell did not confirm the saved consent');
+    }
     const active = () => page === current && revision === page.state.revision;
     if (current?.state !== page.state) return result;
+    if (!acceptVisitor(page, token, visitor)) {
+      // Reapply a refusal to the active visitor. Replaying a grant could
+      // override a later refusal in another tab, so let the banner retry it.
+      if (retry && active() && Object.values(data).every((value) => !value)) {
+        return sendAnswer(page, data, revision, dispatch, false);
+      }
+      throw new Error('The active visitor changed. Retry the consent choice.');
+    }
+    if (page.mode !== 'off' && cachedRule(page)?.capture === false) {
+      // The store now saves choices. Automatic capture still needs its own GET.
+      page.state.rule = null;
+      try {
+        window.sessionStorage.removeItem(page.cacheKey);
+      } catch {
+        // Storage is optional.
+      }
+    }
 
     const { effective } = result;
     if (page.state.sent) {
@@ -471,23 +563,18 @@ function methods(api, options) {
       !active() ||
       !page.landing ||
       page.mode === 'off' ||
-      result.capture === false ||
-      (!effective.analytics && !effective.marketing)
+      !(landing?.analytics === true || landing?.marketing === true)
     ) {
       return result;
     }
 
-    try {
-      const rule = page.headless ? await getRule(page) : cachedRule(page);
-      if (
-        active() &&
-        (page.headless ? rule?.capture : rule?.capture !== false)
-      ) {
-        await sendLanding(page, effective, visitor || token);
-      }
-    } catch {
-      // The choice is already recorded. A failed check suppresses the landing.
-    }
+    dispatch(
+      {
+        analytics: landing.analytics === true,
+        marketing: landing.marketing === true,
+      },
+      visitor || token,
+    );
     return result;
   }
 
@@ -518,7 +605,11 @@ function methods(api, options) {
         );
       }
       const revision = ++page.state.revision;
-      return enqueue(page.state, () => sendAnswer(page, data, revision));
+      return enqueue(page.state, () =>
+        withLandingPermission(page, (dispatch) =>
+          sendAnswer(page, data, revision, dispatch),
+        ),
+      );
     },
 
     visitor(call, requestUrl) {
@@ -552,7 +643,11 @@ function methods(api, options) {
         ) {
           return undefined;
         }
-        return call.getCookie(page.cookie) || undefined;
+        return page.headless &&
+          !isServer() &&
+          call.getCookie === options.getCookie
+          ? readToken(page, call)
+          : call.getCookie(page.cookie) || undefined;
       } catch {
         return undefined;
       }

@@ -74,7 +74,19 @@ function serve({
 
     if (pathname === '/api/session/consent') {
       const body = JSON.parse(await req.text());
-      return reply(typeof put === 'function' ? () => reply(put(body)) : put);
+      const consent = typeof put === 'function' ? put(body) : put;
+      if (body.landing || !consent?.effective) return reply(consent);
+      if (consent.capture === false)
+        return JSON.stringify({ ...consent, saved: false });
+      return JSON.stringify({
+        saved: true,
+        landing: {
+          analytics: consent.analytics === true,
+          marketing: consent.marketing === true,
+        },
+        ...(body.direct && !req.headers.get('X-Visitor') && { visitor: TOKEN }),
+        ...consent,
+      });
     }
 
     return '{}';
@@ -185,6 +197,9 @@ function setPage({
   global.document = { cookie: '', referrer };
   global.window = {
     document: global.document,
+    navigator: {
+      locks: { request: (_name, _options, run) => Promise.resolve().then(run) },
+    },
     location: { origin, href: `${origin}/cart`, protocol: 'https:' },
     performance: { getEntriesByType: () => [{ name: url }] },
     sessionStorage: {
@@ -269,6 +284,7 @@ describe('consent.set', () => {
       analytics: null,
       marketing: true,
       saleOfData: null,
+      saved: true,
       gpc: false,
       rule: 'opt_in',
       effective: { analytics: false, marketing: true, saleOfData: false },
@@ -294,6 +310,7 @@ describe('consent.set', () => {
   });
 
   it('should not write the cookie when the answer has no token', async () => {
+    page.jar['swell-visitor-test'] = TOKEN;
     await create().consent.set({ marketing: false });
 
     expect(page.setCookie).not.toHaveBeenCalled();
@@ -317,7 +334,7 @@ describe('consent.set', () => {
     // The second waits for the first, which may set the visitor cookie
     expect(fetch.mock.calls.length).toBe(1);
 
-    first.resolve(consentAnswer());
+    first.resolve(consentAnswer({}, { saved: true, visitor: TOKEN }));
     await Promise.all([one, two]);
 
     expect(calls().map(({ body }) => body)).toEqual([
@@ -338,6 +355,25 @@ describe('consent.set', () => {
     expect(fetch.mock.calls.length).toBe(2);
   });
 
+  it('lets the banner retry when another tab holds the visitor lock past the timeout', async () => {
+    const locks = window.navigator.locks;
+    window.navigator.locks = {
+      request: (_name, { signal }) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason));
+        }),
+    };
+    const client = create({ timeout: 20 });
+    await expect(
+      client.consent.set({ marketing: false }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).not.toHaveBeenCalled();
+    window.navigator.locks = locks;
+    await expect(
+      client.consent.set({ marketing: false }),
+    ).resolves.toMatchObject({ saved: true });
+  });
+
   it('should resolve when the cookie adapter fails: Swell recorded the call', async () => {
     serve({ put: consentAnswer({}, { visitor: TOKEN }) });
     const client = create({
@@ -346,9 +382,19 @@ describe('consent.set', () => {
       },
     });
 
-    const result = await client.consent.set({ marketing: true });
-
-    expect(result.rule).toBe('opt_in');
+    const result = await client.consent.set({ marketing: false });
+    expect(result.saved).toBe(true);
+    await client.cart.get();
+    await client.request('get', '/cart', undefined, undefined, {
+      getCookie: () => undefined,
+    });
+    delete global.window;
+    await client.cart.get();
+    expect(
+      calls()
+        .slice(1)
+        .map((call) => call.headers['X-Visitor']),
+    ).toEqual([TOKEN, undefined, undefined]);
   });
 
   it('should fail on an answer that is not Swell’s', async () => {
@@ -446,9 +492,8 @@ describe('attribution on a headless storefront', () => {
     expect(sent()).not.toContain('secret');
   });
 
-  it('should send no landing after the answer when only the rule says the store records nothing', async () => {
+  it('uses a newly confirmed choice when capture was previously disabled', async () => {
     setPage();
-    // The gateway leaves `capture` out of its reply for some callers
     serve({ rule: OFF });
     const client = create();
     await settle();
@@ -456,8 +501,13 @@ describe('attribution on a headless storefront', () => {
     await client.consent.set({ analytics: true, marketing: true });
     await settle();
 
-    expect(urls()).toEqual([`GET ${API_RULE}`, `PUT ${API_CONSENT}`]);
-    expect(sent()).not.toContain(page.click);
+    expect(urls()).toEqual([
+      `GET ${API_RULE}`,
+      `PUT ${API_CONSENT}`,
+      `PUT ${API_CONSENT}`,
+    ]);
+    await client.cart.get();
+    expect(calls().at(-1).headers['X-Visitor']).toBe(TOKEN);
   });
 
   it('should pause when the visitor cookie can’t be read', async () => {
@@ -721,17 +771,13 @@ describe('attribution on a headless storefront', () => {
     expect(urls()).toEqual([`GET ${API_RULE}`]);
     expect(window.sessionStorage.setItem).not.toHaveBeenCalled();
 
-    // The choice goes first. A failed retry still suppresses the landing.
-    await client.consent.set({ analytics: true, marketing: true });
-
-    expect(urls()).toEqual([
-      `GET ${API_RULE}`,
-      `PUT ${API_CONSENT}`,
-      `GET ${API_RULE}`,
-    ]);
-    expect(page.getCookie.mock.calls.map(([name]) => name)).not.toContain(
-      '_fbp',
-    );
+    // An older gateway cannot confirm that it saved the choice.
+    fetch.mockResponseOnce(JSON.stringify(consentAnswer({ marketing: true })));
+    await expect(
+      client.consent.set({ analytics: true, marketing: true }),
+    ).rejects.toThrow('confirm');
+    expect(urls()).toEqual([`GET ${API_RULE}`, `PUT ${API_CONSENT}`]);
+    expect(sent()).not.toContain(page.click);
   });
 
   it('should skip the landing on a rule that is no answer', async () => {
@@ -752,11 +798,10 @@ describe('attribution on a headless storefront', () => {
 
     await within(client.consent.set({ analytics: true, marketing: true }));
 
-    // The timeout also bounds a retry after the explicit choice.
     expect(urls()).toEqual([
       `GET ${API_RULE}`,
       `PUT ${API_CONSENT}`,
-      `GET ${API_RULE}`,
+      `PUT ${API_CONSENT}`,
     ]);
     expect(window.sessionStorage.setItem).not.toHaveBeenCalled();
   });
@@ -996,11 +1041,7 @@ describe('attribution on a headless storefront', () => {
       listeners.load();
       await settle();
 
-      expect(urls()).toEqual([
-        `PUT ${API_CONSENT}`,
-        `GET ${API_RULE}`,
-        `PUT ${API_CONSENT}`,
-      ]);
+      expect(urls()).toEqual([`PUT ${API_CONSENT}`, `PUT ${API_CONSENT}`]);
     });
 
     it('should not stop for a call without a choice', async () => {
@@ -1040,17 +1081,13 @@ describe("attribution with `attribution: 'wait'`", () => {
 
     await client.consent.set({ analytics: true, marketing: true });
 
-    expect(urls()).toEqual([
-      `PUT ${API_CONSENT}`,
-      `GET ${API_RULE}`,
-      `PUT ${API_CONSENT}`,
-    ]);
+    expect(urls()).toEqual([`PUT ${API_CONSENT}`, `PUT ${API_CONSENT}`]);
     expect(calls()[0].body).toEqual({
       analytics: true,
       marketing: true,
       direct: true,
     });
-    expect(calls()[2].body.landing.url).toContain(page.click);
+    expect(calls()[1].body.landing.url).toContain(page.click);
   });
 
   it('should send no landing after a refusal', async () => {
@@ -1094,31 +1131,35 @@ describe("attribution with `attribution: 'wait'`", () => {
     await within(client.consent.set({ marketing: true }));
     await within(client.consent.set({ marketing: false }));
 
-    expect(calls()[2].body.landing).toBeDefined();
-    expect(calls()[2].init.signal.aborted).toBe(true);
-    expect(calls()[3].body).toEqual({ marketing: false, direct: true });
+    expect(calls()[1].body.landing).toBeDefined();
+    expect(calls()[1].init.signal.aborted).toBe(true);
+    expect(calls()[2].body).toEqual({ marketing: false, direct: true });
   });
 
-  it('should let a refusal win over an answer before it, while the rule is slow', async () => {
+  it('should let a refusal win over an answer before it, while the grant is in flight', async () => {
     const slow = later();
-    serve({ rule: slow.response });
+    fetch.mockResponseOnce(slow.response);
     const client = create({ attribution: 'wait' });
 
     const accept = client.consent.set({ analytics: true, marketing: true });
     await settle();
     const refusal = client.consent.set({ analytics: false, marketing: false });
-    slow.resolve(rule('opt_out'));
+    slow.resolve(
+      consentAnswer(
+        { marketing: true, analytics: true },
+        {
+          saved: true,
+          visitor: TOKEN,
+          landing: { analytics: true, marketing: true },
+        },
+      ),
+    );
     await Promise.all([accept, refusal]);
     await settle();
 
-    expect(urls()).toEqual([
-      `PUT ${API_CONSENT}`,
-      `GET ${API_RULE}`,
-      `PUT ${API_CONSENT}`,
-    ]);
+    expect(urls()).toEqual([`PUT ${API_CONSENT}`, `PUT ${API_CONSENT}`]);
     expect(calls().map(({ body }) => body)).toEqual([
       { analytics: true, marketing: true, direct: true },
-      undefined,
       { analytics: false, marketing: false, direct: true },
     ]);
   });
@@ -1408,7 +1449,7 @@ describe('storefront hosting', () => {
 });
 
 describe('the lifetime of a storefront client', () => {
-  it('uses the scoped visitor for a choice after a 503, and retries policy before sending a landing', async () => {
+  it('uses the scoped visitor for a choice and its allowed landing after a failed policy read', async () => {
     setPage({
       cookies: { 'swell-visitor-test': TOKEN, 'swell-visitor': HOSTED_TOKEN },
     });
@@ -1421,7 +1462,6 @@ describe('the lifetime of a storefront client', () => {
     expect(urls()).toEqual([
       `GET ${API_RULE}`,
       `PUT ${API_CONSENT}`,
-      `GET ${API_RULE}`,
       `PUT ${API_CONSENT}`,
     ]);
     expect(
@@ -1470,7 +1510,9 @@ describe('the lifetime of a storefront client', () => {
     });
     serve({ put: consentAnswer({ analytics: true, marketing: false }) });
     const next = client.consent.set({ analytics: true });
-    refusal.resolve(consentAnswer({ marketing: false }, { visitor: TOKEN }));
+    refusal.resolve(
+      consentAnswer({ marketing: false }, { saved: true, visitor: TOKEN }),
+    );
     await Promise.all([first, next]);
     expect(calls()[1].headers['X-Visitor']).toBe(TOKEN);
     expect(calls().at(-1).body.landing.click_ids).toEqual(['ttclid']);
@@ -1546,10 +1588,9 @@ describe('the lifetime of a storefront client', () => {
     expect(urls()).toEqual([
       `GET ${API_RULE}`,
       `PUT ${API_CONSENT}`,
-      `GET ${API_RULE}`,
       `PUT ${API_CONSENT}`,
     ]);
-    expect(calls()[3].body.landing.url).toContain(page.click);
+    expect(calls()[2].body.landing.url).toContain(page.click);
   });
 });
 
@@ -1572,7 +1613,7 @@ it('keeps an in-flight consent response out of a reinitialized client', async ()
     setCookie: nextCookie,
   });
   finish({
-    body: JSON.stringify(consentAnswer({}, { visitor: TOKEN })),
+    body: JSON.stringify(consentAnswer({}, { saved: true, visitor: TOKEN })),
     headers: { 'X-Session': 'old-response' },
   });
   await result;
