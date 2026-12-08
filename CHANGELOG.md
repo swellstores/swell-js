@@ -11,7 +11,7 @@
 ### Changed
 
 - Headless collection checks the store rule on tagged pages and checks stored consent when the visitor is known. The browser filters each landing before transmission. Untagged pages make no automatic attribution requests.
-- A banner must supply at least one boolean purpose. Empty choices reject locally with a `TypeError`. A banner choice is sent before any permitted landing. Clients for the same storefront on one document serialize writes so a newer refusal takes precedence.
+- A banner must supply at least one boolean purpose. Empty choices reject locally with a `TypeError`. A banner choice is sent before any permitted landing. The banner receives confirmation as soon as the choice and its visitor are available. Background landing responses can finish later. Headless collection requires Web Locks, including on the first page before a visitor cookie exists.
 - Configure both the SSR and browser clients before first enabling attribution. A store can then change its capture policy from the dashboard.
 
 ### Fixed

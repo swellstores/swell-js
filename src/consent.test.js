@@ -524,6 +524,39 @@ describe('attribution on a headless storefront', () => {
     expect(urls()).toEqual([`GET ${API_RULE}`]);
   });
 
+  it('reads the first visitor under the lock after another tab publishes its refusal', async () => {
+    setPage();
+    const held = later();
+    window.navigator.locks.request = async (_name, _options, enter) => {
+      await held.response();
+      return enter();
+    };
+    serve({ known: { capture: true, found: true, ...consentAnswer() } });
+    create();
+    await settle();
+    expect(urls()).toEqual([`GET ${API_RULE}`]);
+    expect(page.getCookie).not.toHaveBeenCalled();
+    page.jar['swell-visitor-test'] = TOKEN;
+    held.resolve({});
+    await settle();
+    expect(urls()).toEqual([`GET ${API_RULE}`, `GET ${API_CONSENT}`]);
+    expect(calls()[1].headers['X-Visitor']).toBe(TOKEN);
+    expect(page.getCookie.mock.calls.flat()).not.toContain('_fbp');
+  });
+
+  it('skips an anonymous opt-out landing without Web Locks and still saves the banner choice', async () => {
+    setPage();
+    delete window.navigator.locks;
+    serve();
+    const client = create();
+    await settle();
+    expect(urls()).toEqual([`GET ${API_RULE}`]);
+    expect(page.getCookie).not.toHaveBeenCalled();
+    expect((await client.consent.set({ marketing: true })).saved).toBe(true);
+    expect(urls()).toEqual([`GET ${API_RULE}`, `PUT ${API_CONSENT}`]);
+    expect(page.getCookie.mock.calls.flat()).not.toContain('_fbp');
+  });
+
   it('should send the landing under opt_out, as much as it allows and nothing else', async () => {
     setPage();
     serve({ put: consentAnswer({}, { visitor: TOKEN }) });
@@ -1126,17 +1159,21 @@ describe("attribution with `attribution: 'wait'`", () => {
     },
   );
 
-  it('should release the consent queue after a stalled landing response body', async () => {
+  it('confirms the choice and saves the next refusal while the landing body is still pending', async () => {
     hang(API_CONSENT, {
       body: true,
       match: (init) => Boolean(init.body && JSON.parse(init.body).landing),
     });
     const client = create({ attribution: 'wait', timeout: 30 });
-    await within(client.consent.set({ marketing: true }));
-    await within(client.consent.set({ marketing: false }));
+    await expect(
+      client.consent.set({ marketing: true }),
+    ).resolves.toMatchObject({ saved: true });
+    await expect(
+      client.consent.set({ marketing: false }),
+    ).resolves.toMatchObject({ saved: true });
 
     expect(calls()[1].body.landing).toBeDefined();
-    expect(calls()[1].init.signal.aborted).toBe(true);
+    expect(calls()[1].init.signal.aborted).toBe(false);
     expect(calls()[2].body).toEqual({ marketing: false, direct: true });
   });
 

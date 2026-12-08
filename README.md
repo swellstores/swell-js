@@ -88,11 +88,11 @@ const browser = swell.create(storeId, publicKey, config);
 const server = swell.create(storeId, publicKey, { ...config, getCookie, setCookie });
 ```
 
-Call `browser.consent.set({ analytics, marketing, sale_of_data })` from the banner. Pass at least one boolean choice. An empty choice rejects locally with a `TypeError`. The promise resolves with `saved: true` when the gateway confirms the choice, including an unchanged choice. When the store has disabled capture it resolves with `saved: false, capture: false`. If the gateway cannot confirm the write, show the shopper that they can retry the choice.
+Call `browser.consent.set({ analytics, marketing, sale_of_data })` from the banner. Pass at least one boolean choice. An empty choice rejects locally with a `TypeError`. The promise resolves with `saved: true` when the gateway confirms the choice, including an unchanged choice. A pending landing response does not delay this confirmation. When the store has disabled capture it resolves with `saved: false, capture: false`. If the gateway cannot confirm the write, show the shopper that they can retry the choice.
 
-The first request carries only the explicit choices. Omitted purposes keep their stored values. On a tagged page the same response authorizes the optional landing for each purpose explicitly granted on the visitor. A regional default alone does not authorize this follow-up. If the browser cannot write the visitor cookie, this document uses the issued token for consent and ordinary requests to the same storefront API.
+The first request carries only the explicit choices. Omitted purposes keep their stored values. On a tagged page the same response authorizes the optional landing for each purpose explicitly granted on the visitor. When an earlier landing is still in flight, the SDK waits for its visit date and rechecks the headless visitor’s explicit grants before sending any additional fields. A regional default alone does not authorize this follow-up. If the browser cannot write the visitor cookie, this document uses the issued token for consent and ordinary requests to the same storefront API.
 
-Headless clients use the browser’s Web Locks API to order choices across tabs that share a visitor. If the browser denies lock access, the banner can still save consent and the cart keeps its visitor. The SDK skips optional landings based on that shared visitor’s permissions.
+Headless clients use the browser’s Web Locks API to order choices across tabs that share a visitor. The SDK checks the visitor under this lock even on the first tagged page. Without lock access it skips headless landings. The banner can still save consent and the cart keeps its visitor.
 
 The optional `attribution` setting controls collection.
 

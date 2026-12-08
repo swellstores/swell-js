@@ -413,14 +413,20 @@ function methods(api, options) {
       error.code = 'not_swell';
       throw error;
     }
-    if (result.capture === false) {
-      keepRule(page, { capture: false, rule: null });
-    }
     return result;
   }
 
-  async function sendLanding(page, effective, token) {
-    if (page.headless && readToken(page) !== token) return;
+  async function storedChoice(page, token) {
+    const known = await getFromApi(page, '/session/consent', token);
+    if (known.capture === false) keepRule(page, { capture: false, rule: null });
+    return known.capture === true &&
+      known.found === true &&
+      isConsentAnswer(known)
+      ? known
+      : null;
+  }
+
+  function landingBody(page, effective, token) {
     const sent =
       !page.headless || page.state.sent?.token === token
         ? page.state.sent
@@ -455,83 +461,115 @@ function methods(api, options) {
       }
       if (Object.keys(cookies).length) body.cookies = cookies;
     }
-    const result = await put(page, body, token);
-    if (
-      current?.state === page.state &&
-      (await withVisitorLock(page, () =>
-        acceptVisitor(page, token, result.visitor),
-      ))
-    ) {
-      page.state.sent = {
-        token: result.visitor || token,
-        analytics: Boolean(effective.analytics && result.effective.analytics),
-        marketing: Boolean(effective.marketing && result.effective.marketing),
-        visitDate: result.visit_date ?? result.visitDate,
-      };
-    }
+    return body;
   }
 
-  async function withLandingPermission(page, decide) {
-    let pending;
-    const result = await withVisitorLock(page, (locked) =>
-      decide((permissions, token) => {
-        // With a shared cookie, another tab can revoke the same token while
-        // a permission response is in flight. A document-only token is private.
-        if (
-          page.headless &&
-          !locked &&
-          page.state.tokens?.get(options.getCookie) !== token
-        )
-          return;
-        pending = sendLanding(page, permissions, token).catch(() => undefined);
-      }),
-    );
-    await pending;
-    return result;
+  async function resumeLanding(page, revision, token, permissions) {
+    await page.state.pending.done;
+    await withVisitorLock(page, async (locked) => {
+      if (current !== page || page.state.revision !== revision) return;
+      if (page.headless) {
+        if (!locked || !token || readToken(page) !== token) return;
+        const known = await storedChoice(page, token);
+        permissions = {
+          analytics: permissions.analytics && known?.analytics === true,
+          marketing: permissions.marketing && known?.marketing === true,
+        };
+      }
+      dispatchLanding(page, revision, locked, token, permissions);
+    });
+  }
+
+  // The lookup or banner choice and the start of fetch share one visitor lock,
+  // including when the shopper has no cookie yet. Handle the response after
+  // releasing the lock so other choices can proceed.
+  function dispatchLanding(page, revision, locked, token, permissions) {
+    const { state } = page;
+    if (
+      current !== page ||
+      state.revision !== revision ||
+      !page.landing ||
+      (page.headless && (!locked || readToken(page) !== token))
+    )
+      return;
+    const effective = {
+      analytics: permissions?.analytics === true,
+      marketing: permissions?.marketing === true,
+    };
+    if (!effective.analytics && !effective.marketing) return;
+    if (state.pending) {
+      // A later grant can add click values to the first analytics visit.
+      // Recheck the grant once its receipt supplies the visit date.
+      resumeLanding(page, revision, token, effective).catch(() => undefined);
+      return;
+    }
+    const body = landingBody(page, effective, token);
+    if (!body) return;
+    const pending = {
+      analytics: effective.analytics,
+      marketing: effective.marketing,
+    };
+    state.pending = pending;
+    pending.done = put(page, body, token)
+      .then((result) =>
+        withVisitorLock(page, () => {
+          if (
+            current?.state !== state ||
+            !acceptVisitor(page, token, result.visitor)
+          )
+            return;
+          if (result.capture === false && state.revision === revision) {
+            keepRule(page, { capture: false, rule: null });
+          }
+          state.sent = {
+            token: result.visitor || token,
+            analytics: pending.analytics && result.effective.analytics,
+            marketing: pending.marketing && result.effective.marketing,
+            visitDate: result.visit_date ?? result.visitDate,
+          };
+        }),
+      )
+      .catch(() => undefined)
+      .finally(() => {
+        state.pending = null;
+      });
   }
 
   async function collect(page) {
     const { state } = page;
     const active = () => current === page && state.revision === 0;
     if (!active() || state.collected) return;
-    if (!page.headless) {
-      if (cachedRule(page)?.capture !== false) {
-        await sendLanding(page, ALL, readToken(page));
-      }
-    } else {
-      const rule = await getRule(page);
-      if (!active() || !rule?.capture) return;
+    const rule = page.headless ? await getRule(page) : cachedRule(page);
+    if (!active() || (page.headless ? !rule?.capture : rule?.capture === false))
+      return;
+
+    await withVisitorLock(page, async (locked) => {
+      if (!active() || (page.headless && !locked)) return;
       const token = readToken(page);
-      if (!token) {
-        if (rule.rule === 'opt_out') await sendLanding(page, ALL, token);
-      } else {
-        await withLandingPermission(page, async (dispatch) => {
-          if (!active() || readToken(page) !== token) return;
-          const known = await getFromApi(page, '/session/consent', token);
-          if (!active()) return;
-          if (known.capture === false) {
-            keepRule(page, { capture: false, rule: null });
-          }
-          if (
-            known.capture === true &&
-            known.found === true &&
-            isConsentAnswer(known)
-          ) {
-            dispatch(known.effective, token);
-          }
-        });
+      let permissions = ALL;
+      if (page.headless) {
+        permissions = token
+          ? (await storedChoice(page, token))?.effective
+          : rule.rule === 'opt_out' && ALL;
       }
-    }
-    if (active()) state.collected = true;
+      dispatchLanding(page, 0, locked, token, permissions);
+      if (active()) state.collected = true;
+      // A hosted first navigation can issue its identity in Set-Cookie.
+      // Let the browser apply it before this document sends its first choice.
+      if (!page.headless && !token) await state.pending?.done;
+    });
   }
 
-  async function sendAnswer(page, data, revision, dispatch, retry = true) {
+  async function sendAnswer(page, data, revision, locked, retry = true) {
     if (current !== page) {
       throw new Error('Storefront was reinitialized before consent was sent');
     }
     const token = readToken(page);
     const { visitor, landing, ...result } = await put(page, data, token);
-    if (result.saved === false && result.capture === false) return result;
+    if (result.saved === false && result.capture === false) {
+      keepRule(page, { capture: false, rule: null });
+      return result;
+    }
     if (result.saved !== true || (page.headless && !token && !visitor)) {
       throw new Error('Swell did not confirm the saved consent');
     }
@@ -541,7 +579,7 @@ function methods(api, options) {
       // Reapply a refusal to the active visitor. Replaying a grant could
       // override a later refusal in another tab, so let the banner retry it.
       if (retry && active() && Object.values(data).every((value) => !value)) {
-        return sendAnswer(page, data, revision, dispatch, false);
+        return sendAnswer(page, data, revision, locked, false);
       }
       throw new Error('The active visitor changed. Retry the consent choice.');
     }
@@ -555,27 +593,19 @@ function methods(api, options) {
       }
     }
 
-    const { effective } = result;
-    if (page.state.sent) {
-      if (!effective.analytics) page.state.sent.analytics = false;
-      if (!effective.marketing) page.state.sent.marketing = false;
+    for (const receipt of [page.state.sent, page.state.pending]) {
+      if (!receipt) continue;
+      if (!result.effective.analytics) receipt.analytics = false;
+      if (!result.effective.marketing) receipt.marketing = false;
     }
-    if (
-      !active() ||
-      !page.landing ||
-      page.mode === 'off' ||
-      !(landing?.analytics === true || landing?.marketing === true)
-    ) {
-      return result;
+    if (page.mode !== 'off' && landing) {
+      // The write is confirmed even if the optional landing cannot be prepared.
+      try {
+        dispatchLanding(page, revision, locked, visitor || token, landing);
+      } catch {
+        // The storefront may deny cookie access after saving the choice.
+      }
     }
-
-    dispatch(
-      {
-        analytics: landing.analytics === true,
-        marketing: landing.marketing === true,
-      },
-      visitor || token,
-    );
     return result;
   }
 
@@ -607,8 +637,8 @@ function methods(api, options) {
       }
       const revision = ++page.state.revision;
       return enqueue(page.state, () =>
-        withLandingPermission(page, (dispatch) =>
-          sendAnswer(page, data, revision, dispatch),
+        withVisitorLock(page, (locked) =>
+          sendAnswer(page, data, revision, locked),
         ),
       );
     },
