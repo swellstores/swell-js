@@ -10,7 +10,11 @@ export type ConsentInput = Partial<ConsentEffective> &
   ({ analytics: boolean } | { marketing: boolean } | { sale_of_data: boolean });
 
 export interface Consent {
-  /** True when the choice is stored. False when capture is disabled. */
+  /**
+   * True when the choice is stored. False, with `capture: false`, when Swell
+   * records nothing for the request: capture is disabled, the page is on the
+   * store's custom domain, or the request comes from a crawler.
+   */
   saved: boolean;
   analytics: boolean | null;
   marketing: boolean | null;

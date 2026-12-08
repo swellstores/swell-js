@@ -73,22 +73,27 @@ await swell.payment.createElements({
 
 ## Ad attribution
 
-Set `storefrontHosting` on both the browser and server clients before enabling Ad attribution in the dashboard. The storefront keeps this configuration when the merchant changes the dashboard setting. An SDK client initialized without it makes ordinary commerce requests and skips SDK attribution. Its browser consent API reports a configuration error if called.
-
-| Hosting | Visitor cookie used for cart requests in the browser and on the server | Browser consent endpoint |
-| --- | --- | --- |
-| `'hosted'` | `swell-visitor`, set by Swell | `/api/session/consent` on the page’s origin, including custom domains |
-| `'headless'` | `swell-visitor-<store>`, set by swell-js after the API issues a token | `/api/session/consent` on the store’s public API, with browser credentials omitted |
-
-Swell-hosted apps pass the public configuration returned by `getStorefrontConfig(context)` to both clients. Self-hosted storefronts set the option directly. On the server, supply cookie adapters for each shopper’s request.
+Ad attribution needs no option in `init()`: the merchant turns it on in the dashboard, and swell-js follows the store's setting. Use the same swell-js release in the browser and on the server. On the server, supply cookie adapters for each shopper's request, so cart requests carry the shopper's visitor.
 
 ```js
-const config = { storefrontHosting: 'headless' };
-const browser = swell.create(storeId, publicKey, config);
-const server = swell.create(storeId, publicKey, { ...config, getCookie, setCookie });
+const browser = swell.create(storeId, publicKey);
+const server = swell.create(storeId, publicKey, { getCookie, setCookie });
 ```
 
-Call `browser.consent.set({ analytics, marketing, sale_of_data })` from the banner. Pass at least one boolean choice. An empty choice rejects locally with a `TypeError`. The promise resolves with `saved: true` when the gateway confirms the choice, including an unchanged choice. A pending landing response does not delay this confirmation. When the store has disabled capture it resolves with `saved: false, capture: false`. If the gateway cannot confirm the write, show the shopper that they can retry the choice.
+Where the browser sends consent depends on who serves the page.
+
+| Page | Visitor cookie | Browser consent endpoint |
+| --- | --- | --- |
+| A storefront Swell serves | `swell-visitor`, set by Swell | `/api/session/consent` on the page’s origin |
+| Any other page (a headless storefront) | `swell-visitor-<store>`, set by swell-js after the API issues a token | `/api/session/consent` on the store’s public API, with browser credentials omitted |
+
+Swell marks each storefront page it serves with a `Server-Timing` entry: `swell-attribution;desc=on` when the store captures attribution, `swell-attribution;desc=off` when it doesn't. swell-js reads the entry from the page's navigation timing. With `off` it makes no attribution request of its own and sends no `X-Visitor` header until the gateway saves a choice of the banner. The entry describes the store, never the shopper, and a cached page can carry it for a few minutes after the merchant changes the setting.
+
+Safari exposes `Server-Timing` to scripts from 16.4, and some browsers only on HTTPS pages. Without the entry, swell-js still recognizes the API's own origin and the store's `<store>--<storefront>` hosts beside it. On any other page, a custom domain included, it calls the store's API as a headless storefront does, with the visitor of Swell's cookie.
+
+The browser and the server read the visitor token the same way: `swell-visitor-<store>` first, otherwise `swell-visitor`. A headless storefront upgraded from swell-js 5.11 or 5.12 therefore keeps its `swell-visitor` cookie until the API issues a token for the store. A token the store doesn't know pauses automatic collection until the shopper makes a choice.
+
+Call `browser.consent.set({ analytics, marketing, sale_of_data })` from the banner. Pass at least one boolean choice. An empty choice rejects locally with a `TypeError`. The promise resolves with `saved: true` when the gateway confirms the choice, including an unchanged choice. A pending landing response does not delay this confirmation. It resolves with `saved: false, capture: false` when Swell records nothing for the request: the store has disabled capture, the page is on the store's custom domain, or the request comes from a crawler. If the gateway cannot confirm the write, the promise rejects: show the shopper that they can retry the choice.
 
 The first request carries only the explicit choices. Omitted purposes keep their stored values. On a tagged page the same response authorizes the optional landing for each purpose explicitly granted on the visitor. When an earlier landing is still in flight, the SDK waits for its visit date and rechecks the headless visitor’s explicit grants before sending any additional fields. A regional default alone does not authorize this follow-up. If the browser cannot write the visitor cookie, this document uses the issued token for consent and ordinary requests to the same storefront API.
 
@@ -96,9 +101,9 @@ Headless clients use the browser’s Web Locks API to order choices across tabs 
 
 The optional `attribution` setting controls collection.
 
-- **`auto`** (default) collects after page load. On a tagged headless page, the SDK requests the store’s capture and regional consent policy without cookies, session, visitor or referrer. With an existing visitor it then checks the stored choice. A failed check or missing visitor record pauses collection. On hosted pages, Swell applies the policy at the page’s origin. Untagged pages make no automatic attribution requests.
+- **`auto`** (default) collects after page load. On a tagged headless page, the SDK requests the store’s capture and regional consent policy without cookies, session, visitor or referrer. With an existing visitor it then checks the stored choice. A failed check or missing visitor record pauses collection. On a page Swell serves, Swell applies the policy at the page’s origin. Untagged pages make no automatic attribution requests.
 - **`wait`** defers collection until the banner supplies an explicit choice on this document. Use this when the banner restores a saved preference.
-- **`off`** sends explicit choices only. It skips landing collection, the policy cache and automatic `X-Visitor` headers on regular requests.
+- **`off`** sends explicit choices only, whatever the store's setting. It skips landing collection, the policy request and its cache, and automatic `X-Visitor` headers on regular requests.
 
 A headless landing with analytics permission includes the origin, path, five standard UTM tags, origin and path of an external referrer, and click ID names. Marketing permission allows click ID values and supported advertising cookies. The headless visitor cookie lasts 90 days after a write. The browser caches the capture rule for up to five minutes per storefront and API configuration.
 

@@ -92,7 +92,6 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       options.headers = opt.headers || {};
       options.getCaptchaToken = opt.getCaptchaToken;
       options.attribution = opt.attribution;
-      options.storefrontHosting = opt.storefrontHosting;
 
       attribution.init();
     },

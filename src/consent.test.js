@@ -188,6 +188,8 @@ function setPage({
   referrer = 'https://www.tiktok.com/ads/path?secret=1',
   cookies = AD_COOKIES,
   storage = new Map(),
+  // The gateway's mark on a page Swell serves: 'on' or 'off'
+  mark,
 } = {}) {
   landings += 1;
   const click = `click${landings}`;
@@ -200,8 +202,27 @@ function setPage({
     navigator: {
       locks: { request: (_name, _options, run) => Promise.resolve().then(run) },
     },
-    location: { origin, href: `${origin}/cart`, protocol: 'https:' },
-    performance: { getEntriesByType: () => [{ name: url }] },
+    location: {
+      origin,
+      href: `${origin}/cart`,
+      protocol: 'https:',
+      hostname: new URL(origin).hostname,
+      port: new URL(origin).port,
+    },
+    performance: {
+      getEntriesByType: () => [
+        {
+          name: url,
+          // After the app's own entries, as the gateway adds it
+          serverTiming: mark
+            ? [
+                { name: 'cache', description: 'hit' },
+                { name: 'swell-attribution', description: mark },
+              ]
+            : [],
+        },
+      ],
+    },
     sessionStorage: {
       getItem: jest.fn((key) => storage.get(key) ?? null),
       setItem: jest.fn((key, value) => storage.set(key, String(value))),
@@ -224,7 +245,6 @@ function setPage({
 // A client of the page, as a storefront creates it
 function create(options = {}, store = 'test', key = 'pk_test') {
   return api.create(store, key, {
-    storefrontHosting: 'headless',
     getCookie: page.getCookie,
     setCookie: page.setCookie,
     ...options,
@@ -867,12 +887,10 @@ describe('attribution on a headless storefront', () => {
 
     const client = create();
     client.init('test', 'pk_test', {
-      storefrontHosting: 'headless',
       getCookie: page.getCookie,
     });
     await settle();
     client.init('test', 'pk_test', {
-      storefrontHosting: 'headless',
       getCookie: page.getCookie,
     });
     await settle();
@@ -1237,7 +1255,8 @@ describe("attribution with `attribution: 'off'`", () => {
       marketing: true,
       direct: true,
     });
-    expect(calls()[0].headers).not.toHaveProperty('X-Visitor');
+    // The choice is for the visitor the browser has, the gateway's too
+    expect(calls()[0].headers['X-Visitor']).toBe(HOSTED_TOKEN);
     expect(window.sessionStorage.setItem).not.toHaveBeenCalled();
     expect(page.getCookie.mock.calls.map(([name]) => name)).not.toContain(
       '_fbp',
@@ -1278,7 +1297,7 @@ describe('attribution on a storefront Swell serves', () => {
     setPage({ origin: ORIGIN });
     serve({ put: consentAnswer({ analytics: true, marketing: true }) });
 
-    const client = create({ storefrontHosting: 'hosted' });
+    const client = create();
     await settle();
     await client.consent.set({ analytics: true, marketing: true });
 
@@ -1304,7 +1323,7 @@ describe('attribution on a storefront Swell serves', () => {
     setPage({ origin: ORIGIN });
     serve();
 
-    const client = create({ storefrontHosting: 'hosted' });
+    const client = create();
     await settle();
     await client.consent.set({ analytics: true, marketing: true });
 
@@ -1324,7 +1343,7 @@ describe('attribution on a storefront Swell serves', () => {
       cookies: { 'swell-visitor': HOSTED_TOKEN },
     });
     serve({ put: (body) => ({ ...consentAnswer(body), ...OFF }) });
-    create({ storefrontHosting: 'hosted' });
+    create();
     await settle();
 
     setPage({
@@ -1332,7 +1351,7 @@ describe('attribution on a storefront Swell serves', () => {
       storage,
       cookies: { 'swell-visitor': HOSTED_TOKEN },
     });
-    const client = create({ storefrontHosting: 'hosted' });
+    const client = create();
     await settle();
     await client.cart.get();
 
@@ -1342,21 +1361,21 @@ describe('attribution on a storefront Swell serves', () => {
   });
 });
 
-describe('storefront hosting', () => {
+describe('the page Swell serves and the visitor cookie', () => {
   const cookies = {
     'swell-visitor': HOSTED_TOKEN,
     'swell-visitor-test': TOKEN,
   };
 
   it.each([
-    ['hosted', HOSTED_TOKEN, PAGE_CONSENT, 'include'],
-    ['headless', TOKEN, API_CONSENT, 'omit'],
+    ['a page with the gateway’s mark', 'on', PAGE_CONSENT, 'include'],
+    ['a page of another site', undefined, API_CONSENT, 'omit'],
   ])(
-    'uses the same visitor for browser carts, SSR carts and refusal in %s',
-    async (storefrontHosting, token, endpoint, credentials) => {
-      setPage({ landing: PAGE, cookies });
+    'uses the same visitor for browser carts, SSR carts and refusal on %s',
+    async (_name, mark, endpoint, credentials) => {
+      setPage({ landing: PAGE, cookies, mark });
       serve();
-      const browser = create({ storefrontHosting });
+      const browser = create();
       await browser.cart.get();
       await browser.consent.set({ analytics: false, marketing: false });
       expect(calls()[1]).toMatchObject({
@@ -1366,11 +1385,12 @@ describe('storefront hosting', () => {
 
       delete global.window;
       delete global.document;
-      await create({ storefrontHosting }).cart.get();
+      await create().cart.get();
+      // The store's cookie comes first everywhere
       expect(calls().map(({ headers }) => headers['X-Visitor'])).toEqual([
-        token,
-        token,
-        token,
+        TOKEN,
+        TOKEN,
+        TOKEN,
       ]);
       expect(calls().map(({ method }) => method)).toEqual([
         'GET',
@@ -1380,42 +1400,185 @@ describe('storefront hosting', () => {
     },
   );
 
-  it.each([undefined, 'unknown'])(
-    'keeps ordinary clients independent of attribution with hosting %s',
-    async (storefrontHosting) => {
-      setPage({ cookies });
-      const client = create({ storefrontHosting });
-      await settle();
-      expect(page.getCookie).not.toHaveBeenCalled();
+  it.each([
+    ['a page with the gateway’s mark', 'on'],
+    ['a page of another site', undefined],
+  ])(
+    'takes the gateway’s cookie when the store has none on %s',
+    async (_name, mark) => {
+      setPage({
+        landing: PAGE,
+        cookies: { 'swell-visitor': HOSTED_TOKEN },
+        mark,
+      });
+      serve();
+      const client = create();
       await client.cart.get();
-      await expect(client.consent.set({ marketing: false })).rejects.toThrow(
-        'storefrontHosting',
-      );
+      await client.consent.set({ marketing: false });
+
       delete global.window;
-      await create({ storefrontHosting }).cart.get();
-      expect(urls()).toEqual([`GET ${API}/api/cart`, `GET ${API}/api/cart`]);
-      expect(calls().every(({ headers }) => !headers['X-Visitor'])).toBe(true);
+      delete global.document;
+      await create().cart.get();
+      expect(calls().map(({ headers }) => headers['X-Visitor'])).toEqual([
+        HOSTED_TOKEN,
+        HOSTED_TOKEN,
+        HOSTED_TOKEN,
+      ]);
     },
   );
 
-  it.each(['hosted', 'headless'])(
-    'never falls back to the other cookie in %s',
-    async (storefrontHosting) => {
-      const other =
-        storefrontHosting === 'hosted' ? 'swell-visitor-test' : 'swell-visitor';
-      setPage({ landing: PAGE, cookies: { [other]: TOKEN } });
+  it('should call the page’s origin on a custom domain the gateway marks', async () => {
+    setPage({ mark: 'on' });
+    serve({ put: consentAnswer({ analytics: true, marketing: true }) });
+
+    const client = create();
+    await settle();
+    await client.consent.set({ analytics: true });
+
+    // No rule GET: the gateway applies the store's rule on its own origin
+    expect(urls()).toEqual([`PUT ${PAGE_CONSENT}`, `PUT ${PAGE_CONSENT}`]);
+    expect(calls()[0].body).not.toHaveProperty('direct');
+    expect(calls()[0].init.credentials).toBe('include');
+    expect(page.setCookie).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the API’s own origin', API],
+    [
+      'the store’s other host beside the API’s',
+      'https://test--sf1.swell.store',
+    ],
+  ])('should know %s without the mark', async (_name, origin) => {
+    setPage({ origin, landing: origin });
+    serve();
+
+    await create().consent.set({ marketing: false });
+
+    expect(calls()[0]).toMatchObject({
+      url: `${origin}/api/session/consent`,
+      init: { credentials: 'include' },
+    });
+    expect(calls()[0].body).toEqual({ marketing: false });
+  });
+
+  it.each([
+    ['another store’s host', 'https://other--sf1.swell.store'],
+    ['a host of another domain', 'https://test--sf1.example.com'],
+    ['a host below the store’s', 'https://test--sf1.shop.swell.store'],
+  ])(
+    'should call the API from %s as another site does',
+    async (_name, origin) => {
+      setPage({ origin, landing: origin });
       serve();
-      const client = create({ storefrontHosting });
-      await client.cart.get();
-      await client.consent.set({ marketing: false });
-      expect(page.getCookie.mock.calls.flat()).not.toContain(other);
-      expect(calls().every(({ headers }) => !headers['X-Visitor'])).toBe(true);
+
+      await create().consent.set({ marketing: false });
+
+      expect(calls()[0]).toMatchObject({
+        url: API_CONSENT,
+        init: { credentials: 'omit' },
+      });
+      expect(calls()[0].body).toEqual({ marketing: false, direct: true });
     },
   );
+
+  it('should not take a proxy under a path of the page’s origin for Swell', async () => {
+    setPage({ landing: PAGE });
+    fetch.mockResponse(
+      JSON.stringify(
+        consentAnswer({ marketing: false }, { saved: true, visitor: TOKEN }),
+      ),
+    );
+
+    await create({ url: `${PAGE}/swell` }).consent.set({ marketing: false });
+
+    // The storefront's own /api/session/consent gets nothing
+    expect(urls()).toEqual([`PUT ${PAGE}/swell/api/session/consent`]);
+    expect(calls()[0].init.credentials).toBe('omit');
+    expect(calls()[0].body).toEqual({ marketing: false, direct: true });
+  });
+
+  describe('when the mark says the store captures nothing', () => {
+    it('should make no call of its own and send no visitor', async () => {
+      setPage({ mark: 'off', cookies });
+      serve();
+
+      const client = create();
+      await settle();
+      await client.cart.get();
+
+      expect(urls()).toEqual([`GET ${API}/api/cart`]);
+      expect(calls()[0].headers).not.toHaveProperty('X-Visitor');
+      expect(page.getCookie.mock.calls.flat()).not.toContain('swell-visitor');
+      expect(page.storage.size).toBe(0);
+    });
+
+    it('should send the banner’s choice, and nothing after an answer without capture', async () => {
+      setPage({ mark: 'off', cookies: { 'swell-visitor': HOSTED_TOKEN } });
+      serve({ put: (body) => ({ ...consentAnswer(body), ...OFF }) });
+
+      const client = create();
+      const result = await client.consent.set({ marketing: true });
+      await settle();
+      await client.cart.get();
+
+      expect(result).toMatchObject({ saved: false, capture: false });
+      expect(urls()).toEqual([`PUT ${PAGE_CONSENT}`, `GET ${API}/api/cart`]);
+      expect(calls()[0].body).toEqual({ marketing: true });
+      expect(calls()[1].headers).not.toHaveProperty('X-Visitor');
+    });
+
+    it('should follow a saved choice: the store captures since the page was built', async () => {
+      setPage({ mark: 'off', cookies: { 'swell-visitor': HOSTED_TOKEN } });
+      serve();
+
+      const client = create();
+      await settle();
+      await client.consent.set({ analytics: true, marketing: true });
+      await settle();
+      await client.cart.get();
+
+      expect(urls()).toEqual([
+        `PUT ${PAGE_CONSENT}`,
+        `PUT ${PAGE_CONSENT}`,
+        `GET ${API}/api/cart`,
+      ]);
+      expect(calls()[1].body.landing.url).toContain(page.click);
+      expect(calls()[2].headers['X-Visitor']).toBe(HOSTED_TOKEN);
+    });
+  });
+
+  it('should ignore the store’s capture state with attribution off, and still send a choice to the page’s origin', async () => {
+    setPage({ mark: 'on', cookies });
+    serve();
+
+    const client = create({ attribution: 'off' });
+    await settle();
+    await client.cart.get();
+    await client.consent.set({ analytics: true, marketing: true });
+    await settle();
+
+    expect(urls()).toEqual([`GET ${API}/api/cart`, `PUT ${PAGE_CONSENT}`]);
+    expect(calls()[0].headers).not.toHaveProperty('X-Visitor');
+  });
+
+  it('should take the gateway’s entry, the last one, over an app’s of the same name', async () => {
+    setPage({ mark: 'off' });
+    const [entry] = window.performance.getEntriesByType('navigation');
+    entry.serverTiming.unshift({
+      name: 'swell-attribution',
+      description: 'on',
+    });
+    window.performance.getEntriesByType = () => [entry];
+    serve();
+
+    create();
+    await settle();
+
+    expect(urls()).toEqual([]);
+  });
 
   it('should read the cookies of a call through its own adapter, for its store', async () => {
     const client = api.create('test', 'pk_test', {
-      storefrontHosting: 'headless',
       getCookie: (name) =>
         ({ 'swell-visitor': HOSTED_TOKEN, 'swell-visitor-test': TOKEN })[name],
     });
@@ -1444,14 +1607,14 @@ describe('storefront hosting', () => {
       undefined,
       undefined,
       undefined,
-      undefined,
+      // Without the store's cookie, the gateway's
+      'S'.repeat(43),
       undefined,
     ]);
   });
 
   it('restricts a visitor to the configured API path on a shared host', async () => {
     const client = api.create('test', 'pk_test', {
-      storefrontHosting: 'headless',
       url: 'https://api.example/shops/test',
       getCookie: (name) => (name === 'swell-visitor-test' ? TOKEN : undefined),
     });
@@ -1470,7 +1633,6 @@ describe('storefront hosting', () => {
 
     await api
       .create('test', 'pk_test', {
-        storefrontHosting: 'headless',
         getCookie(name) {
           return jars[this.store][name];
         },
@@ -1544,7 +1706,6 @@ describe('the lifetime of a storefront client', () => {
     await settle();
     expect(calls()).toHaveLength(1);
     client.init('test', 'pk_test', {
-      storefrontHosting: 'headless',
       attribution: 'wait',
       getCookie: page.getCookie,
       setCookie: page.setCookie,
@@ -1594,7 +1755,6 @@ describe('the lifetime of a storefront client', () => {
     const client = create();
     await settle();
     client.init('test', 'pk_test', {
-      storefrontHosting: 'headless',
       attribution: 'off',
       getCookie: page.getCookie,
     });
@@ -1609,7 +1769,6 @@ describe('the lifetime of a storefront client', () => {
     const client = create({ attribution: 'wait' });
     const pending = client.consent.set({ marketing: false });
     client.init('other', 'pk_other', {
-      storefrontHosting: 'headless',
       attribution: 'off',
       session: 'other-session',
     });
@@ -1649,7 +1808,6 @@ it('keeps an in-flight consent response out of a reinitialized client', async ()
   await settle();
   const nextCookie = jest.fn();
   client.init('other', 'pk_other', {
-    storefrontHosting: 'hosted',
     session: 'initial',
     setCookie: nextCookie,
   });

@@ -38,8 +38,14 @@ const AD_COOKIES = [
 // The gateway skips longer values: so does swell-js, it never sends them
 const MAX_VALUE_LENGTH = 2048;
 
+// The visitor's token: swell-js keeps the one the API gave it under the
+// store's name, the gateway sets its own on the pages it serves
 const VISITOR_COOKIE = 'swell-visitor';
 const VISITOR_MAX_AGE = 90 * 24 * 60 * 60; // s
+
+// The gateway's mark on a storefront page it serves: an entry of the page's
+// Server-Timing, `on` when the store captures attribution, else `off`
+const PAGE_MARK = 'swell-attribution';
 
 const RULE_KEY_PREFIX = 'swell-attribution:';
 const RULE_TTL = 5 * 60 * 1000;
@@ -236,8 +242,82 @@ function getMode(value) {
   return MODES.has(value) ? value : 'off';
 }
 
-function visitorCookie(hosting, store) {
-  return hosting === 'hosted' ? VISITOR_COOKIE : `${VISITOR_COOKIE}-${store}`;
+/**
+ * @returns {'on' | 'off' | null} the gateway's mark on this page, null
+ *   without one. Safari shows Server-Timing to scripts from 16.4, and some
+ *   browsers only on HTTPS pages.
+ */
+function readPageMark() {
+  try {
+    const [navigation] = window.performance.getEntriesByType('navigation');
+    const marks = [...(navigation?.serverTiming || [])].filter(
+      (entry) => entry.name === PAGE_MARK,
+    );
+
+    // The gateway adds its entry after the app's
+    return marks.length
+      ? marks[marks.length - 1].description === 'on'
+        ? 'on'
+        : 'off'
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether Swell serves this page, by its name: for a page without the
+ * gateway's mark. It is the API's own origin, or the store's other host
+ * beside it, `<store>--<storefront>` on the domain of `<store>`. A page of
+ * any other host calls the API as another site does.
+ *
+ * @param {string} store
+ * @param {string} apiUrl
+ * @returns {boolean}
+ */
+function isStoreHost(store, apiUrl) {
+  try {
+    const page = window.location;
+    const api = new URL(apiUrl, page.href);
+
+    // Swell's API is at the root of its host. Under a path of the page's
+    // origin it is the storefront's own proxy, which is no page of Swell's
+    if (api.pathname.replace(/\/+$/, '')) {
+      return false;
+    }
+
+    if (api.origin === page.origin) {
+      return true;
+    }
+
+    const [name, ...domain] = api.hostname.split('.');
+    const [pageName, ...pageDomain] = page.hostname.split('.');
+
+    return (
+      name === store &&
+      pageName.startsWith(`${store}--`) &&
+      pageDomain.join('.') === domain.join('.') &&
+      api.protocol === page.protocol &&
+      api.port === page.port
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The visitor's token, read the same way in the browser and on the server:
+ * the store's cookie, else the gateway's.
+ *
+ * @param {{cookie: string}} page
+ * @param {{getCookie: (name: string) => string | undefined}} call the
+ *   options of the call, whose adapter is called as their method
+ * @returns {string | undefined}
+ */
+function readVisitorCookie(page, call) {
+  return (
+    call.getCookie(page.cookie) || call.getCookie(VISITOR_COOKIE) || undefined
+  );
 }
 
 function methods(api, options) {
@@ -327,7 +407,7 @@ function methods(api, options) {
 
   function readToken(page, call = options) {
     return (
-      call.getCookie(page.cookie) || page.state?.tokens?.get(call.getCookie)
+      readVisitorCookie(page, call) || page.state?.tokens?.get(call.getCookie)
     );
   }
 
@@ -538,7 +618,7 @@ function methods(api, options) {
   async function collect(page) {
     const { state } = page;
     const active = () => current === page && state.revision === 0;
-    if (!active() || state.collected) return;
+    if (!active() || state.collected || state.off) return;
     const rule = page.headless ? await getRule(page) : cachedRule(page);
     if (!active() || (page.headless ? !rule?.capture : rule?.capture === false))
       return;
@@ -583,6 +663,8 @@ function methods(api, options) {
       }
       throw new Error('The active visitor changed. Retry the consent choice.');
     }
+    // The store saves choices, whatever the page's mark said when it was built
+    page.state.off = false;
     if (page.mode !== 'off' && cachedRule(page)?.capture === false) {
       // The store now saves choices. Automatic capture still needs its own GET.
       page.state.rule = null;
@@ -617,9 +699,7 @@ function methods(api, options) {
       const page = current;
       if (!page?.state) {
         return Promise.reject(
-          new Error(
-            'Set storefrontHosting in swell.init() before calling consent.set()',
-          ),
+          new Error('Call swell.init() in the page before consent.set()'),
         );
       }
       const data = {};
@@ -668,9 +748,8 @@ function methods(api, options) {
           return undefined;
         }
         if (
-          page.headless &&
-          page.state &&
-          cachedRule(page)?.capture === false
+          page.state?.off ||
+          (page.headless && page.state && cachedRule(page)?.capture === false)
         ) {
           return undefined;
         }
@@ -678,20 +757,16 @@ function methods(api, options) {
           !isServer() &&
           call.getCookie === options.getCookie
           ? readToken(page, call)
-          : call.getCookie(page.cookie) || undefined;
+          : readVisitorCookie(page, call);
       } catch {
         return undefined;
       }
     },
 
     init() {
-      const hosting = options.storefrontHosting;
-      current = null;
-      if (hosting !== 'hosted' && hosting !== 'headless') return;
       const page = {
         store: options.store,
-        headless: hosting === 'headless',
-        cookie: visitorCookie(hosting, options.store),
+        cookie: `${VISITOR_COOKIE}-${options.store}`,
         mode: getMode(options.attribution),
         key: options.key,
         url: options.url,
@@ -700,13 +775,28 @@ function methods(api, options) {
       current = page;
       if (isServer()) return;
       try {
+        // On a page Swell serves, consent goes to the page's own origin and
+        // the gateway keeps the visitor's cookie. Any other page calls the
+        // store's API as another site and keeps the cookie itself.
+        const mark = readPageMark();
+        page.headless = !mark && !isStoreHost(page.store, page.url);
         page.cacheKey =
           RULE_KEY_PREFIX +
-          JSON.stringify([hosting, options.store, page.url, page.key]);
+          JSON.stringify([
+            page.headless ? 'headless' : 'hosted',
+            options.store,
+            page.url,
+            page.key,
+          ]);
         page.state = documentState(page.cacheKey);
         if (page.mode === 'off') return;
+        // The store captures nothing: no call and no visitor header, until a
+        // choice of the banner is saved
+        if (mark === 'off' && page.state.off === undefined) {
+          page.state.off = true;
+        }
         page.landing = readLanding(getLandingUrl());
-        if (!page.landing || page.mode !== 'auto') return;
+        if (!page.landing || page.mode !== 'auto' || page.state.off) return;
         const run = () =>
           enqueue(page.state, () => collect(page)).catch(() => undefined);
         if (['loading', 'interactive'].includes(window.document.readyState)) {
