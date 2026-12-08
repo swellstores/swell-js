@@ -53,7 +53,6 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
   const api = {};
   const attribution = consent(api, options);
   let sessionWarned = false;
-  let initialization = 0;
 
   Object.assign(api, {
     version: '__VERSION__',
@@ -66,7 +65,6 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
      * @param {InitOptions<C>} [opt]
      */
     init(store, key, opt = {}) {
-      initialization += 1;
       options.key = key;
       options.store = store;
       options.url = opt.url
@@ -171,7 +169,6 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
     data = undefined,
     opt = undefined,
   ) {
-    const requestInitialization = initialization;
     const allOptions = {
       ...options,
       ...opt,
@@ -283,11 +280,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       if (typeof responseSession === 'string' && session !== responseSession) {
         // The session from init() is sent instead of the cookie: follow it
         // unless the request sent another one or init() replaced it since
-        if (
-          requestInitialization === initialization &&
-          options.session &&
-          options.session === session
-        ) {
+        if (options.session && options.session === session) {
           options.session = responseSession;
         }
 

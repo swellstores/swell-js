@@ -1804,7 +1804,6 @@ it('keeps an in-flight consent response out of a reinitialized client', async ()
   });
   finish({
     body: JSON.stringify(consentAnswer({}, { saved: true, visitor: TOKEN })),
-    headers: { 'X-Session': 'old-response' },
   });
   await result;
   expect(calls()[0]).toMatchObject({

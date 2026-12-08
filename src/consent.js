@@ -456,9 +456,6 @@ function methods(api, options) {
         ...(page.headless
           ? {}
           : { fullUrl: `${window.location.origin}/api/session/consent` }),
-        setCookie(name, value, attributes) {
-          if (current === page) options.setCookie(name, value, attributes);
-        },
         visitor: visitor || null,
         credentials: page.headless ? 'omit' : 'include',
         referrerPolicy: 'strict-origin',
