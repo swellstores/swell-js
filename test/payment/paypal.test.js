@@ -974,7 +974,6 @@ describePayment('payment/paypal', (request, options, paymentMock) => {
 
     const pageElement = () => ({
       id: 'paypal-button',
-      isConnected: true,
       classList: { add: jest.fn() },
     });
 
@@ -1037,13 +1036,11 @@ describePayment('payment/paypal', (request, options, paymentMock) => {
       expect(paymentMock.onError).not.toHaveBeenCalled();
     });
 
-    it('should render nothing from a call whose element was replaced while it loaded', async () => {
-      const firstElement = element;
+    it('should render nothing from a superseded call whose element was replaced while it loaded', async () => {
       const firstCall = createElements();
 
       // The host remounts while the first call loads: a new element takes the id
       await new Promise((resolve) => setTimeout(resolve));
-      firstElement.isConnected = false;
       element = pageElement();
 
       await Promise.all([firstCall, createElements()]);
@@ -1051,6 +1048,38 @@ describePayment('payment/paypal', (request, options, paymentMock) => {
       expect(shownButtons()).toEqual([element]);
       expect(buttons[0].render).not.toHaveBeenCalled();
       expect(paymentMock.onError).not.toHaveBeenCalled();
+    });
+
+    it('should render once into the element that has the id now when it was replaced while the only call loaded', async () => {
+      const call = createElements();
+
+      // The host re-renders its markup: a new element takes the id
+      await new Promise((resolve) => setTimeout(resolve));
+      element = pageElement();
+
+      await call;
+
+      expect(shownButtons()).toEqual([element]);
+      expect(buttons[0].render).toHaveBeenCalledTimes(1);
+      expect(paymentMock.onError).not.toHaveBeenCalled();
+    });
+
+    it('should leave no unhandled rejection when closing the earlier button fails', async () => {
+      const unhandled = jest.fn();
+
+      process.on('unhandledRejection', unhandled);
+
+      try {
+        await createElements();
+        buttons[0].close.mockRejectedValue(new Error('Already closed'));
+        await createElements();
+        await new Promise((resolve) => setTimeout(resolve));
+      } finally {
+        process.off('unhandledRejection', unhandled);
+      }
+
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(buttons[1].render).toHaveBeenCalledWith(element);
     });
 
     it('should close the earlier button before rendering the next one', async () => {

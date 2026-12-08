@@ -15,7 +15,7 @@ describePayment('payment#createElements', (_request, options) => {
         created.push(this.params.name);
       }
 
-      ownsElementContainer() {
+      claimElementContainer() {
         return true;
       }
 

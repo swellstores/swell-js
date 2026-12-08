@@ -115,7 +115,10 @@ export default class PaypalDirectPayment extends Payment {
     const { classes = {} } = this.params;
     const container = this.elementContainer;
 
-    this.replaceMountedPayment()?.element.close();
+    const previous = this.replaceMountedPayment();
+
+    // close() rejects for a button that is already closed
+    previous?.element.close()?.catch(() => {});
     this.element.render(container);
 
     if (classes.base) {

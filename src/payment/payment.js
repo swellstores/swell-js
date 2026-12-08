@@ -17,8 +17,8 @@ import {
 /** @typedef {import('../../types').SwellClient} SwellClient */
 /** @typedef {import('../../types').Cart} Cart */
 
-// The latest createElements call for a container owns it
-const containerOwners = new WeakMap();
+// The latest createElements call for an element id owns it
+const containerOwners = new Map();
 // A container shows one payment element: the last one mounted into it
 const mountedPayments = new WeakMap();
 
@@ -82,21 +82,29 @@ export default class Payment {
       throw new DomElementNotFoundError(elementId);
     }
 
-    containerOwners.set(this.elementContainer, this);
+    containerOwners.set(elementId, this);
   }
 
   /**
-   * Whether this payment owns a container that is still in the page, or has no container.
+   * Points this payment at the element that has its id now, while it is the latest call for that id.
    *
-   * @returns {boolean}
+   * @returns {boolean} whether it may mount: always without a container
    */
-  ownsElementContainer() {
-    const container = this.elementContainer;
+  claimElementContainer() {
+    if (!this.elementContainer) {
+      return true;
+    }
 
-    return (
-      !container ||
-      (container.isConnected && containerOwners.get(container) === this)
-    );
+    const { id } = this.elementContainer;
+    const container = document.getElementById(id);
+
+    if (!container || containerOwners.get(id) !== this) {
+      return false;
+    }
+
+    this._elementContainer = container;
+
+    return true;
   }
 
   /**
