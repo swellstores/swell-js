@@ -102,7 +102,8 @@ export default class BraintreePaypalPayment extends Payment {
     const { classes = {} } = this.params;
     const container = this.elementContainer;
 
-    this.element.render(`#${container.id}`);
+    this.replaceMountedPayment()?.element.close();
+    this.element.render(container);
 
     if (classes.base) {
       container.classList.add(classes.base);

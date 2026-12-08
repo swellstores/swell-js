@@ -1,13 +1,17 @@
 import mockPayment from '../../mocks/payment';
 
+// The real Payment with its requests mocked
 jest.mock('../../src/payment/payment.js', () => {
-  return function (api, options, params, method) {
-    this.api = api;
-    this.options = options;
-    this.params = params;
-    this.method = method;
+  const { default: Payment } = jest.requireActual(
+    '../../src/payment/payment.js',
+  );
 
-    return Object.assign(this, mockPayment);
+  return class extends Payment {
+    constructor(...args) {
+      super(...args);
+
+      Object.assign(this, mockPayment);
+    }
   };
 });
 

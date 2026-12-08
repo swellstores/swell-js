@@ -15,6 +15,10 @@ describePayment('payment#createElements', (_request, options) => {
         created.push(this.params.name);
       }
 
+      ownsElementContainer() {
+        return true;
+      }
+
       mountElements() {}
     }
 

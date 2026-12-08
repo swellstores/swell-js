@@ -1,8 +1,4 @@
 const mockPayment = {
-  setElementContainer: function (elementId) {
-    this.elementContainer = document.getElementById(elementId);
-  },
-
   loadScripts: jest.fn(),
 
   getCart: jest.fn(() => {
