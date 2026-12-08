@@ -55,9 +55,43 @@ const MAX_BACKGROUND_WAIT = 3000;
 const MODES = new Set(['auto', 'wait', 'off']);
 const ALL = { analytics: true, marketing: true };
 
-// Clients rendering the same storefront in one document share the order of
-// consent writes, including answers restored by another component.
+// What a document knows of each storefront, by its configuration (the
+// `cacheKey` of init). It lasts as long as the document.
 const documents = new WeakMap();
+
+/**
+ * The state the clients of one storefront share in a document, so that their
+ * consent calls keep one order, including answers another component restores.
+ * A client initialized again with the same configuration finds it as it was.
+ */
+function newState() {
+  return {
+    // The consent calls, one after another: collection, then each choice
+    queue: Promise.resolve(),
+    // The number of choices made. A background step that started under an
+    // earlier one gives up
+    revision: 0,
+    // The store's rule as sessionStorage keeps it, `{capture, rule, at}`:
+    // undefined before it is read, null without one
+    rule: undefined,
+    // The AbortController of the background GET in progress, which a choice
+    // aborts
+    check: null,
+    // The landing request in flight: `{analytics, marketing, done}`
+    pending: null,
+    // The receipt of the landing Swell answered:
+    // `{token, analytics, marketing, visitDate}`
+    sent: null,
+    // Automatic collection has run
+    collected: false,
+    // True when the page's mark says the store captures nothing, false once
+    // a choice is saved. Undefined before a marked page is read
+    off: undefined,
+    // The visitor's token for a cookie adapter that couldn't keep it, by
+    // adapter: this document still sends it
+    tokens: new WeakMap(),
+  };
+}
 
 function documentState(key) {
   let stores = documents.get(window.document);
@@ -67,7 +101,7 @@ function documentState(key) {
   }
 
   if (!stores.has(key)) {
-    stores.set(key, { queue: Promise.resolve(), revision: 0 });
+    stores.set(key, newState());
   }
   return stores.get(key);
 }
@@ -325,7 +359,16 @@ function readVisitorCookie(page, call) {
 }
 
 function methods(api, options) {
+  // The page of the last init()
   let current = null;
+
+  // Whether the client is still the one this page was made for. Another
+  // init() ends the page's background steps, even with the same configuration
+  const isCurrent = (page) => current === page;
+  // Whether the client still serves the storefront of this page: an init()
+  // with the same configuration keeps the state, and the response of a call
+  // already made still counts
+  const servesStorefront = (page) => current?.state === page.state;
 
   function cachedRule(page) {
     if (page.state.rule === undefined) {
@@ -343,7 +386,7 @@ function methods(api, options) {
   }
 
   function keepRule(page, rule) {
-    if (page !== current || page.mode === 'off') return;
+    if (!isCurrent(page) || page.mode === 'off') return;
     const saved = { ...rule, at: Date.now() };
     page.state.rule = saved;
     try {
@@ -416,15 +459,14 @@ function methods(api, options) {
 
   function readToken(page, call = options) {
     return (
-      readVisitorCookie(page, call) || page.state?.tokens?.get(call.getCookie)
+      readVisitorCookie(page, call) || page.state?.tokens.get(call.getCookie)
     );
   }
 
   // Compare the identity used for the request before accepting its response.
   function acceptVisitor(page, previous, visitor) {
     if (!page.headless) return true;
-    if (current?.state !== page.state || readToken(page) !== previous)
-      return false;
+    if (!servesStorefront(page) || readToken(page) !== previous) return false;
     if (!visitor) return true;
     try {
       options.setCookie(page.cookie, visitor, {
@@ -438,10 +480,9 @@ function methods(api, options) {
     }
     const stored = options.getCookie(page.cookie);
     if (stored) {
-      page.state.tokens?.delete(options.getCookie);
+      page.state.tokens.delete(options.getCookie);
       return stored === visitor;
     }
-    page.state.tokens ??= new WeakMap();
     page.state.tokens.set(options.getCookie, visitor);
     return true;
   }
@@ -524,7 +565,7 @@ function methods(api, options) {
 
   async function resumeLanding(page, revision, token, permissions) {
     await page.state.pending.done;
-    if (current !== page || page.state.revision !== revision) return;
+    if (!isCurrent(page) || page.state.revision !== revision) return;
     if (page.headless) {
       if (!token || readToken(page) !== token) return;
       const known = await storedChoice(page, token);
@@ -541,7 +582,7 @@ function methods(api, options) {
   function dispatchLanding(page, revision, token, permissions) {
     const { state } = page;
     if (
-      current !== page ||
+      !isCurrent(page) ||
       state.revision !== revision ||
       !page.landing ||
       (page.headless && readToken(page) !== token)
@@ -573,7 +614,7 @@ function methods(api, options) {
     )
       .then((result) => {
         if (
-          current?.state !== state ||
+          !servesStorefront(page) ||
           !acceptVisitor(page, token, result.visitor)
         )
           return;
@@ -595,7 +636,7 @@ function methods(api, options) {
 
   async function collect(page) {
     const { state } = page;
-    const active = () => current === page && state.revision === 0;
+    const active = () => isCurrent(page) && state.revision === 0;
     if (!active() || state.collected || state.off) return;
     const rule = page.headless ? await getRule(page) : cachedRule(page);
     if (!active() || (page.headless ? !rule?.capture : rule?.capture === false))
@@ -616,7 +657,7 @@ function methods(api, options) {
   }
 
   async function sendAnswer(page, data, revision, retry = true) {
-    if (current !== page) {
+    if (!isCurrent(page)) {
       throw new Error('Storefront was reinitialized before consent was sent');
     }
     const token = readToken(page);
@@ -628,8 +669,8 @@ function methods(api, options) {
     if (result.saved !== true || (page.headless && !token && !visitor)) {
       throw new Error('Swell did not confirm the saved consent');
     }
-    const active = () => page === current && revision === page.state.revision;
-    if (current?.state !== page.state) return result;
+    const active = () => isCurrent(page) && revision === page.state.revision;
+    if (!servesStorefront(page)) return result;
     if (!acceptVisitor(page, token, visitor)) {
       // Reapply a refusal to the active visitor. Replaying a grant could
       // override a later refusal in another tab, so let the banner retry it.
@@ -667,7 +708,7 @@ function methods(api, options) {
   }
 
   return {
-    set(consent = {}) {
+    set(consent) {
       if (isServer()) {
         return Promise.reject(new Error('consent.set() runs in the browser'));
       }
