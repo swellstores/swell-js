@@ -5,16 +5,15 @@
 ### Added
 
 - `attribution: 'auto' | 'wait' | 'off'` controls automatic collection of ad attribution. The banner can submit an explicit choice in all three modes. `off` makes no attribution request and sends no `X-Visitor` header, whatever the store's setting.
-- `request()` accepts per-call `credentials`, `referrerPolicy` and `visitor` overrides.
 - `consent.set()` resolves with `saved`: `true` when the gateway stored the choice, `false` together with `capture: false` when Swell records nothing for the request (capture is disabled, the page is on the store's custom domain, or the request comes from a crawler).
 
 ### Changed
 
-- Ad attribution needs no option. On a storefront Swell serves, the gateway marks the page with a `Server-Timing` entry (`swell-attribution;desc=on` or `off`), and the browser sends consent to the page's origin. With `off` it makes no attribution request and sends no `X-Visitor` header until a choice is saved. On any other page the browser calls the store's API and keeps the visitor in `swell-visitor-<store>`. Without the entry (Safari before 16.4, some browsers over plain HTTP), the API's own origin and the store's `<store>--<storefront>` hosts are recognized by name; a custom domain is treated as a headless page.
+- Ad attribution needs no option. On a storefront Swell serves, the gateway marks the page with a `Server-Timing` entry (`swell-attribution;desc=on` or `off`), and the browser sends consent to the page's origin. With `off` it makes no attribution request and sends no `X-Visitor` header until a choice is saved. An entry without `desc` counts as `on`. On any other page the browser calls the store's API and keeps the visitor in `swell-visitor-<store>`. Without the entry (Safari before 16.4, some browsers over plain HTTP), the API's own origin and the store's `<store>--<storefront>` hosts are recognized by name; a custom domain is treated as a headless page.
 - The browser and the server read the visitor token as `swell-visitor-<store>` first, otherwise `swell-visitor`. A headless storefront keeps a `swell-visitor` cookie of swell-js 5.11 or 5.12 until the API issues a token for the store.
 - Headless collection checks the store rule on tagged pages and checks stored consent when the visitor is known. The browser filters each landing before transmission. Untagged pages make no automatic attribution requests.
-- A banner must supply at least one boolean purpose. Empty choices reject locally with a `TypeError`. A banner choice is sent before any permitted landing. The banner receives confirmation as soon as the choice and its visitor are available, and the promise rejects when the gateway doesn't confirm the write. Background landing responses can finish later.
-- Headless collection requires the Web Locks API, including on the first page before a visitor cookie exists. A browser without it sends no headless landing; the banner still saves consent.
+- **Breaking:** `consent.set()` needs at least one boolean purpose. `consent.set()` and `consent.set({})` reject locally with a `TypeError` and no longer compile in TypeScript. In 5.11 and 5.12 they sent the landing alone, which swell-js now sends by itself.
+- A banner choice is sent before any permitted landing, and doesn't wait for a background request: `consent.set()` aborts the policy or stored-choice read in progress, and these reads and the landing give up after three seconds. The banner receives confirmation as soon as the choice and its visitor are available, and the promise rejects when the gateway doesn't confirm the write. Background landing responses can finish later.
 - Requires a gateway that answers `saved` to a consent choice.
 
 ### Fixed

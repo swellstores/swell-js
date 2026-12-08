@@ -188,7 +188,8 @@ function setPage({
   referrer = 'https://www.tiktok.com/ads/path?secret=1',
   cookies = AD_COOKIES,
   storage = new Map(),
-  // The gateway's mark on a page Swell serves: 'on' or 'off'
+  // The gateway's mark on a page Swell serves: 'on', 'off', or '' when
+  // it doesn't tell of capture
   mark,
 } = {}) {
   landings += 1;
@@ -199,9 +200,6 @@ function setPage({
   global.document = { cookie: '', referrer };
   global.window = {
     document: global.document,
-    navigator: {
-      locks: { request: (_name, _options, run) => Promise.resolve().then(run) },
-    },
     location: {
       origin,
       href: `${origin}/cart`,
@@ -214,12 +212,13 @@ function setPage({
         {
           name: url,
           // After the app's own entries, as the gateway adds it
-          serverTiming: mark
-            ? [
-                { name: 'cache', description: 'hit' },
-                { name: 'swell-attribution', description: mark },
-              ]
-            : [],
+          serverTiming:
+            typeof mark === 'string'
+              ? [
+                  { name: 'cache', description: 'hit' },
+                  { name: 'swell-attribution', description: mark },
+                ]
+              : [],
         },
       ],
     },
@@ -375,25 +374,6 @@ describe('consent.set', () => {
     expect(fetch.mock.calls.length).toBe(2);
   });
 
-  it('lets the banner retry when another tab holds the visitor lock past the timeout', async () => {
-    const locks = window.navigator.locks;
-    window.navigator.locks = {
-      request: (_name, { signal }) =>
-        new Promise((_resolve, reject) => {
-          signal.addEventListener('abort', () => reject(signal.reason));
-        }),
-    };
-    const client = create({ timeout: 20 });
-    await expect(
-      client.consent.set({ marketing: false }),
-    ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(fetch).not.toHaveBeenCalled();
-    window.navigator.locks = locks;
-    await expect(
-      client.consent.set({ marketing: false }),
-    ).resolves.toMatchObject({ saved: true });
-  });
-
   it('should resolve when the cookie adapter fails: Swell recorded the call', async () => {
     serve({ put: consentAnswer({}, { visitor: TOKEN }) });
     const client = create({
@@ -542,39 +522,6 @@ describe('attribution on a headless storefront', () => {
 
     // Under opt_out, no visitor would send the landing
     expect(urls()).toEqual([`GET ${API_RULE}`]);
-  });
-
-  it('reads the first visitor under the lock after another tab publishes its refusal', async () => {
-    setPage();
-    const held = later();
-    window.navigator.locks.request = async (_name, _options, enter) => {
-      await held.response();
-      return enter();
-    };
-    serve({ known: { capture: true, found: true, ...consentAnswer() } });
-    create();
-    await settle();
-    expect(urls()).toEqual([`GET ${API_RULE}`]);
-    expect(page.getCookie).not.toHaveBeenCalled();
-    page.jar['swell-visitor-test'] = TOKEN;
-    held.resolve({});
-    await settle();
-    expect(urls()).toEqual([`GET ${API_RULE}`, `GET ${API_CONSENT}`]);
-    expect(calls()[1].headers['X-Visitor']).toBe(TOKEN);
-    expect(page.getCookie.mock.calls.flat()).not.toContain('_fbp');
-  });
-
-  it('skips an anonymous opt-out landing without Web Locks and still saves the banner choice', async () => {
-    setPage();
-    delete window.navigator.locks;
-    serve();
-    const client = create();
-    await settle();
-    expect(urls()).toEqual([`GET ${API_RULE}`]);
-    expect(page.getCookie).not.toHaveBeenCalled();
-    expect((await client.consent.set({ marketing: true })).saved).toBe(true);
-    expect(urls()).toEqual([`GET ${API_RULE}`, `PUT ${API_CONSENT}`]);
-    expect(page.getCookie.mock.calls.flat()).not.toContain('_fbp');
   });
 
   it('should send the landing under opt_out, as much as it allows and nothing else', async () => {
@@ -861,6 +808,38 @@ describe('attribution on a headless storefront', () => {
       `PUT ${API_CONSENT}`,
     ]);
     expect(window.sessionStorage.setItem).not.toHaveBeenCalled();
+  });
+
+  it('should send a choice at once while the rule doesn’t come, with the default timeout', async () => {
+    setPage();
+    serve();
+    hang(API_RULE);
+    const client = create();
+    await settle();
+
+    expect(
+      await within(client.consent.set({ analytics: false, marketing: false })),
+    ).toMatchObject({ saved: true });
+
+    expect(urls()).toEqual([`GET ${API_RULE}`, `PUT ${API_CONSENT}`]);
+    expect(calls()[0].init.signal.aborted).toBe(true);
+  });
+
+  it('should give up on a rule after three seconds, whatever the timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      setPage();
+      serve();
+      hang(API_RULE);
+      create();
+      await jest.advanceTimersByTimeAsync(2900);
+      expect(calls()[0].init.signal.aborted).toBe(false);
+      await jest.advanceTimersByTimeAsync(200);
+      expect(calls()[0].init.signal.aborted).toBe(true);
+      expect(urls()).toEqual([`GET ${API_RULE}`]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('should wait for the page to load, when the ad pixels have set their cookies', async () => {
@@ -1575,6 +1554,18 @@ describe('the page Swell serves and the visitor cookie', () => {
     await settle();
 
     expect(urls()).toEqual([]);
+  });
+
+  it('should take a mark that doesn’t tell of capture as on: the gateway answers with the store’s setting', async () => {
+    setPage({ mark: '', cookies: { 'swell-visitor': HOSTED_TOKEN } });
+    serve();
+
+    const client = create();
+    await settle();
+    await client.get('/products');
+
+    expect(urls()).toEqual([`PUT ${PAGE_CONSENT}`, `GET ${API}/api/products`]);
+    expect(calls()[1].headers['X-Visitor']).toBe(HOSTED_TOKEN);
   });
 
   it('should read the cookies of a call through its own adapter, for its store', async () => {
