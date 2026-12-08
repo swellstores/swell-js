@@ -160,7 +160,7 @@ function getReferrer(host) {
  *
  * @param {NonNullable<ReturnType<typeof readLanding>>} landing
  * @param {{analytics?: boolean, marketing?: boolean}} effective
- * @returns {{url: string, referrer: string, click_ids?: string[], previous_visit?: string} | null}
+ * @returns {{url: string, referrer: string, analytics?: boolean, click_ids?: string[], previous_visit?: string} | null}
  *   null when the permissions allow nothing of the landing
  */
 function getLandingSummary(landing, { analytics, marketing }) {
@@ -191,6 +191,7 @@ function getLandingSummary(landing, { analytics, marketing }) {
       search ? `?${search}` : ''
     }`,
     referrer: analytics ? getReferrer(page.host) : '',
+    ...(!analytics && { analytics: false }),
   };
 
   if (analytics && landing.clickIds.size) {

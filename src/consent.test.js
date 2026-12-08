@@ -633,7 +633,11 @@ describe('attribution on a headless storefront', () => {
     await client.consent.set({ analytics: false, marketing: true });
 
     expect(calls()[2].body).toEqual({
-      landing: { url: `${PAGE}/?ttclid=${page.click}`, referrer: '' },
+      landing: {
+        url: `${PAGE}/?ttclid=${page.click}`,
+        referrer: '',
+        analytics: false,
+      },
       cookies: { _fbp: 'fb.1.secret', _ttp: 'ttp-secret' },
       direct: true,
     });
