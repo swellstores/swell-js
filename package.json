@@ -1,6 +1,6 @@
 {
   "name": "swell-js",
-  "version": "5.12.1",
+  "version": "5.13.0",
   "description": "Swell JS library for client-side stores",
   "engines": {
     "node": ">=18"
