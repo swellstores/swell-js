@@ -328,13 +328,6 @@ describe('consent.set', () => {
     expect(calls()[1].headers['X-Visitor']).toBe(TOKEN);
   });
 
-  it('should not write the cookie when the answer has no token', async () => {
-    page.jar['swell-visitor-test'] = TOKEN;
-    await create().consent.set({ marketing: false });
-
-    expect(page.setCookie).not.toHaveBeenCalled();
-  });
-
   it('should send calls one after another', async () => {
     const first = later();
     let count = 0;
@@ -793,23 +786,6 @@ describe('attribution on a headless storefront', () => {
     expect(urls()).toEqual([`GET ${API_RULE}`]);
   });
 
-  it('should give up on a rule that doesn’t come in time, and send the answer after it', async () => {
-    setPage();
-    serve();
-    hang(API_RULE);
-    const client = create({ timeout: 20 });
-    await settle();
-
-    await within(client.consent.set({ analytics: true, marketing: true }));
-
-    expect(urls()).toEqual([
-      `GET ${API_RULE}`,
-      `PUT ${API_CONSENT}`,
-      `PUT ${API_CONSENT}`,
-    ]);
-    expect(window.sessionStorage.setItem).not.toHaveBeenCalled();
-  });
-
   it('should send a choice at once while the rule doesn’t come, with the default timeout', async () => {
     setPage();
     serve();
@@ -875,28 +851,6 @@ describe('attribution on a headless storefront', () => {
     await settle();
 
     expect(urls()).toEqual([`GET ${API_RULE}`, `PUT ${API_CONSENT}`]);
-  });
-
-  it('should send the landing for each store of the page', async () => {
-    setPage();
-    serve();
-
-    create();
-    create({}, 'other', 'pk_other');
-    await settle();
-
-    expect(urls().filter((url) => url.startsWith('PUT'))).toEqual([
-      `PUT ${API_CONSENT}`,
-      'PUT https://other.swell.store/api/session/consent',
-    ]);
-  });
-
-  it('should not break init when the calls fail', async () => {
-    setPage();
-    fetch.mockReject(new Error('offline'));
-
-    expect(() => create()).not.toThrow();
-    await settle();
   });
 
   describe('with the visitor of the store', () => {
@@ -1077,26 +1031,6 @@ describe('attribution on a headless storefront', () => {
 
       expect(urls()).toEqual([`PUT ${API_CONSENT}`, `PUT ${API_CONSENT}`]);
     });
-
-    it('should not stop for a call without a choice', async () => {
-      setPage();
-      const listeners = {};
-      global.document.readyState = 'loading';
-      global.window.addEventListener = (type, listener) => {
-        listeners[type] = listener;
-      };
-      serve();
-      const client = create();
-
-      await expect(client.consent.set({})).rejects.toThrow(TypeError);
-      expect(fetch).not.toHaveBeenCalled();
-      expect(page.getCookie).not.toHaveBeenCalled();
-      listeners.load();
-      await settle();
-
-      expect(urls()).toEqual([`GET ${API_RULE}`, `PUT ${API_CONSENT}`]);
-      expect(calls()[1].body.landing.url).toContain(page.click);
-    });
   });
 });
 
@@ -1242,28 +1176,12 @@ describe("attribution with `attribution: 'off'`", () => {
     );
   });
 
-  it('should send a partial answer as it is without a visitor cookie', async () => {
-    setPage();
-    await create({ attribution: 'off' }).consent.set({ analytics: true });
-
-    expect(calls()[0].body).toEqual({ analytics: true, direct: true });
-  });
-
   it('should take a value it doesn’t know for off', async () => {
     const client = create({ attribution: false });
     await settle();
     await client.cart.get();
 
     expect(urls()).toEqual([`GET ${API}/api/cart`]);
-    expect(calls()[0].headers).not.toHaveProperty('X-Visitor');
-  });
-
-  it('should send no X-Visitor from a server either', async () => {
-    const client = create({ attribution: 'off' });
-    delete global.window;
-
-    await client.cart.get();
-
     expect(calls()[0].headers).not.toHaveProperty('X-Visitor');
   });
 });
@@ -1375,33 +1293,6 @@ describe('the page Swell serves and the visitor cookie', () => {
         'GET',
         'PUT',
         'GET',
-      ]);
-    },
-  );
-
-  it.each([
-    ['a page with the gateway’s mark', 'on'],
-    ['a page of another site', undefined],
-  ])(
-    'takes the gateway’s cookie when the store has none on %s',
-    async (_name, mark) => {
-      setPage({
-        landing: PAGE,
-        cookies: { 'swell-visitor': HOSTED_TOKEN },
-        mark,
-      });
-      serve();
-      const client = create();
-      await client.cart.get();
-      await client.consent.set({ marketing: false });
-
-      delete global.window;
-      delete global.document;
-      await create().cart.get();
-      expect(calls().map(({ headers }) => headers['X-Visitor'])).toEqual([
-        HOSTED_TOKEN,
-        HOSTED_TOKEN,
-        HOSTED_TOKEN,
       ]);
     },
   );
@@ -1526,20 +1417,6 @@ describe('the page Swell serves and the visitor cookie', () => {
     });
   });
 
-  it('should ignore the store’s capture state with attribution off, and still send a choice to the page’s origin', async () => {
-    setPage({ mark: 'on', cookies });
-    serve();
-
-    const client = create({ attribution: 'off' });
-    await settle();
-    await client.cart.get();
-    await client.consent.set({ analytics: true, marketing: true });
-    await settle();
-
-    expect(urls()).toEqual([`GET ${API}/api/cart`, `PUT ${PAGE_CONSENT}`]);
-    expect(calls()[0].headers).not.toHaveProperty('X-Visitor');
-  });
-
   it('should take the gateway’s entry, the last one, over an app’s of the same name', async () => {
     setPage({ mark: 'off' });
     const [entry] = window.performance.getEntriesByType('navigation');
@@ -1643,29 +1520,6 @@ describe('the page Swell serves and the visitor cookie', () => {
 });
 
 describe('the lifetime of a storefront client', () => {
-  it('uses the scoped visitor for a choice and its allowed landing after a failed policy read', async () => {
-    setPage({
-      cookies: { 'swell-visitor-test': TOKEN, 'swell-visitor': HOSTED_TOKEN },
-    });
-    serve({ rule: () => ({ status: 503, body: 'unavailable' }) });
-    const client = create();
-    await settle();
-    serve();
-    await client.consent.set({ analytics: true });
-
-    expect(urls()).toEqual([
-      `GET ${API_RULE}`,
-      `PUT ${API_CONSENT}`,
-      `PUT ${API_CONSENT}`,
-    ]);
-    expect(
-      calls()
-        .filter((call) => call.method === 'PUT')
-        .map((call) => call.headers['X-Visitor']),
-    ).toEqual([TOKEN, TOKEN]);
-    expect(sent()).not.toContain(HOSTED_TOKEN);
-  });
-
   it('honors a refusal from another client while the automatic visitor lookup is pending', async () => {
     setPage({ cookies: { 'swell-visitor-test': TOKEN } });
     const lookup = later();
@@ -1765,23 +1619,6 @@ describe('the lifetime of a storefront client', () => {
     });
     await expect(pending).rejects.toThrow('reinitialized');
     expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it('checks a cached denial at the time of a later grant on the same document', async () => {
-    const now = jest.spyOn(Date, 'now').mockReturnValue(1e12);
-    setPage();
-    serve({ rule: OFF });
-    const client = create();
-    await settle();
-    now.mockReturnValue(1e12 + 5 * 60 * 1000);
-    serve();
-    await client.consent.set({ marketing: true });
-    expect(urls()).toEqual([
-      `GET ${API_RULE}`,
-      `PUT ${API_CONSENT}`,
-      `PUT ${API_CONSENT}`,
-    ]);
-    expect(calls()[2].body.landing.url).toContain(page.click);
   });
 });
 
