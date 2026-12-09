@@ -128,6 +128,18 @@ describe('api', () => {
         expect(fetch.mock.calls.length).toEqual(1);
         expect(fetch.mock.calls[0][1]).toHaveProperty('mode', 'cors');
       });
+
+      it('should take the credentials and referrer policy of the call', async () => {
+        await api.request('put', '/test', {}, undefined, {
+          credentials: 'omit',
+          referrerPolicy: 'strict-origin',
+        });
+
+        expect(fetch.mock.calls[0][1]).toMatchObject({
+          credentials: 'omit',
+          referrerPolicy: 'strict-origin',
+        });
+      });
     }); // describe: when making a request from the browser
 
     it('should trim url', async () => {
@@ -267,6 +279,25 @@ describe('api', () => {
         .create('test', 'pk_test', { setCookie: () => {} })
         .request('get', '/test');
       expect(warn).toHaveBeenCalledTimes(2);
+    });
+
+    it('should send the visitor the call names, or none', async () => {
+      const cookies = { 'swell-visitor': 'cookie-token' };
+      api.init('test', 'pk_test', {
+        getCookie: (name) => cookies[name],
+      });
+
+      await api.request('get', '/test');
+      await api.request('get', '/test', undefined, undefined, {
+        visitor: 'call-token',
+      });
+      await api.request('get', '/test', undefined, undefined, {
+        visitor: null,
+      });
+
+      expect(fetch.mock.calls[0][1].headers['X-Visitor']).toBe('cookie-token');
+      expect(fetch.mock.calls[1][1].headers['X-Visitor']).toBe('call-token');
+      expect(fetch.mock.calls[2][1].headers).not.toHaveProperty('X-Visitor');
     });
 
     it('should send the currency cookie as X-Currency', async () => {

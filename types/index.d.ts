@@ -144,6 +144,13 @@ export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
    * challenge times out or fails.
    */
   getCaptchaToken?: () => Promise<string | null | undefined>;
+  /** Ad attribution, when the store captures it. Auto collects permitted
+   * tagged landings after load. Wait defers collection until consent.set().
+   * Off sends only explicit choices and omits the visitor header on ordinary
+   * requests, whatever the store's setting. On a storefront Swell serves the
+   * browser calls the page's origin, on any other page the store's API.
+   */
+  attribution?: 'auto' | 'wait' | 'off';
 }
 
 export interface InitOptionsCamel extends InitOptions<'camel'> {
@@ -546,11 +553,16 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
   consent: {
     /**
      * Records the shopper's consent for attribution. Call it from the
-     * storefront's consent banner; purposes left out stay as they are.
-     * Browser only: it calls the storefront's own origin, or the store's API
-     * host on a headless storefront, whose origin Swell doesn't serve.
+     * storefront's consent banner. Supply at least one boolean purpose.
+     * Purposes left out stay as they are.
+     * Sends the choice alone, then, on an ad landing, the landing the answer
+     * allows (not with `attribution: 'off'`). Browser only: it calls the
+     * storefront's own origin when Swell serves it, or the store's API host
+     * on a headless storefront. Resolves with `saved: false` when Swell
+     * records nothing for the request, and rejects when the write isn't
+     * confirmed.
      */
-    set(consent?: ConsentInputCase[C]): Promise<ConsentCase[C]>;
+    set(consent: ConsentInputCase[C]): Promise<ConsentCase[C]>;
   };
 
   functions: {

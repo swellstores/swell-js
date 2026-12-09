@@ -71,6 +71,40 @@ await swell.payment.createElements({
 });
 ```
 
+## Ad attribution
+
+Ad attribution needs no option in `init()`: the merchant turns it on in the dashboard, and swell-js follows the store's setting. Use the same swell-js release in the browser and on the server. On the server, supply cookie adapters for each shopper's request, so cart requests carry the shopper's visitor.
+
+```js
+const browser = swell.create(storeId, publicKey);
+const server = swell.create(storeId, publicKey, { getCookie, setCookie });
+```
+
+Where the browser sends consent depends on who serves the page.
+
+| Page | Visitor cookie | Browser consent endpoint |
+| --- | --- | --- |
+| A storefront Swell serves | `swell-visitor`, set by Swell | `/api/session/consent` on the page’s origin |
+| Any other page (a headless storefront) | `swell-visitor-<store>`, set by swell-js after the API issues a token | `/api/session/consent` on the store’s public API, with browser credentials omitted |
+
+swell-js knows a page Swell serves by the `swell-attribution` entry Swell adds to the page's `Server-Timing`. Where the browser hides the entry from scripts (Safari before 16.4, some browsers over plain HTTP), it still recognizes the API's own origin and the store's `<store>--<storefront>` hosts; a custom domain is then treated as a headless page. The entry also says whether the store captures attribution: with `swell-attribution;desc=off`, swell-js makes no attribution request and sends no `X-Visitor` header until Swell saves a choice of the banner. The entry describes the store, never the shopper, and can stay behind the store's setting for a few minutes, or for as long as a cache keeps the page.
+
+Call `browser.consent.set({ analytics, marketing, sale_of_data })` from the banner, with at least one boolean choice. Omitted purposes keep their stored values. The promise:
+
+- resolves with `saved: true` when Swell stored the choice, an unchanged choice included;
+- resolves with `saved: false, capture: false` when Swell records nothing for the request: the store has disabled capture, the page is on the store's custom domain, or the request comes from a crawler;
+- rejects when the write isn't confirmed: let the shopper retry the choice. An empty choice rejects with a `TypeError` before any request.
+
+After a saved choice, swell-js sends the landing that the choice allows by itself, in the background. Browser tabs are not coordinated: a landing sent while another tab saves a refusal can reach Swell before the refusal does.
+
+The optional `attribution` setting controls collection.
+
+- **`auto`** (default) collects after page load, on pages with an ad tag only. On a headless page, swell-js first asks for the store's capture and consent rule, without cookies, session, visitor or referrer, and for the stored choice of a known visitor. A failed check or a missing visitor record pauses collection. On a page Swell serves, Swell applies the rule at the page's origin.
+- **`wait`** defers collection until the banner supplies an explicit choice on this document. Use this when the banner restores a saved preference.
+- **`off`** sends explicit choices only, whatever the store's setting: no landing, no rule request and no `X-Visitor` header on regular requests.
+
+A headless landing with analytics permission includes the origin, path, five standard UTM tags, origin and path of an external referrer, and click ID names. Marketing permission adds click ID values and supported advertising cookies. The headless visitor cookie lasts 90 days after a write.
+
 ## Deprecated
 
 - `swell.app` (app components rendered by swell-js) is deprecated and will be removed in the next major version. Apps render their components through [`@swell/apps-sdk/components`](https://www.npmjs.com/package/@swell/apps-sdk) instead; hosted checkout mounts payment components at the place `checkout.payment.methods`.

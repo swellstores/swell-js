@@ -89,6 +89,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       options.updateCart = opt.updateCart;
       options.headers = opt.headers || {};
       options.getCaptchaToken = opt.getCaptchaToken;
+      options.attribution = opt.attribution;
 
       attribution.init();
     },
@@ -223,8 +224,13 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
     }
 
     // The storefront's visitor, for attribution: the cookie is on the
-    // storefront's domain and doesn't reach the store's API host
-    const visitor = allOptions.getCookie('swell-visitor');
+    // storefront's domain and doesn't reach the store's API host. A call may
+    // name its own (`visitor`), or none (`visitor: null`). Otherwise it is
+    // read through the call's cookie adapter, as the session is
+    const visitor =
+      allOptions.visitor !== undefined
+        ? allOptions.visitor
+        : attribution.visitor(allOptions, reqUrl);
     if (visitor) {
       reqHeaders['X-Visitor'] = visitor;
     }
@@ -257,8 +263,9 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
           // Credentials and mode are only available in the browser
           ...(!utils.isServer()
             ? {
-                credentials: 'include',
+                credentials: allOptions.credentials || 'include',
                 mode: 'cors',
+                referrerPolicy: allOptions.referrerPolicy,
               }
             : undefined),
         });
