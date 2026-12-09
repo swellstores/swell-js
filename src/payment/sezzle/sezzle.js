@@ -354,6 +354,7 @@ export default class SezzleDirectPayment extends Payment {
     const { classes = {} } = this.params;
     const container = this.elementContainer;
 
+    this.replaceMountedPayment()?.element.remove();
     container.appendChild(this.element);
 
     this.SezzleSdk.renderSezzleButton(SEZZLE_BUTTON_ID);

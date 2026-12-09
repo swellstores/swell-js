@@ -76,6 +76,7 @@ export default class BraintreeApplePayment extends Payment {
     const { classes = {} } = this.params;
     const container = this.elementContainer;
 
+    this.replaceMountedPayment()?.element.remove();
     container.appendChild(this.element);
 
     if (classes.base) {

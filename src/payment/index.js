@@ -100,7 +100,10 @@ export default class PaymentController {
       'createElements',
       cart,
     ).then((paymentInstances) =>
-      this._performPaymentAction(paymentInstances, 'mountElements'),
+      this._performPaymentAction(
+        paymentInstances.filter((instance) => instance.claimElementContainer()),
+        'mountElements',
+      ),
     );
   }
 

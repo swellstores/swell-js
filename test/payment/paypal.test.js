@@ -1,4 +1,5 @@
 import { describePayment } from './utils';
+import PaymentController from '../../src/payment';
 import PaypalDirectPayment from '../../src/payment/paypal/paypal';
 import BraintreePaypalPayment from '../../src/payment/paypal/braintree';
 
@@ -182,7 +183,7 @@ describePayment('payment/paypal', (request, options, paymentMock) => {
         );
         expect(addClassMock).toHaveBeenCalledWith('test-base-class-name');
         expect(buttonRenderMock).toHaveBeenCalledWith(
-          '#custom-paypal-element-id',
+          global.document.getElementById.mock.results[0].value,
         );
       });
 
@@ -218,7 +219,9 @@ describePayment('payment/paypal', (request, options, paymentMock) => {
         expect(global.document.getElementById).toHaveBeenCalledWith(
           'paypal-button',
         );
-        expect(buttonRenderMock).toHaveBeenCalledWith('#paypal-button');
+        expect(buttonRenderMock).toHaveBeenCalledWith(
+          global.document.getElementById.mock.results[0].value,
+        );
       });
 
       describe('#_createOrder', () => {
@@ -774,7 +777,7 @@ describePayment('payment/paypal', (request, options, paymentMock) => {
         );
         expect(addClassMock).toHaveBeenCalledWith('test-base-class-name');
         expect(buttonRenderMock).toHaveBeenCalledWith(
-          '#custom-paypal-element-id',
+          global.document.getElementById.mock.results[0].value,
         );
         expect(paymentMock.authorizeGateway).toHaveBeenCalledWith({
           gateway: 'braintree',
@@ -819,7 +822,9 @@ describePayment('payment/paypal', (request, options, paymentMock) => {
         expect(global.document.getElementById).toHaveBeenCalledWith(
           'paypal-button',
         );
-        expect(buttonRenderMock).toHaveBeenCalledWith('#paypal-button');
+        expect(buttonRenderMock).toHaveBeenCalledWith(
+          global.document.getElementById.mock.results[0].value,
+        );
         expect(paymentMock.authorizeGateway).toHaveBeenCalledWith({
           gateway: 'braintree',
         });
@@ -956,6 +961,136 @@ describePayment('payment/paypal', (request, options, paymentMock) => {
           expect(paymentMock.onSuccess).toHaveBeenCalled();
         });
       });
+    });
+  });
+
+  describe.each([
+    ['PayPal direct', undefined],
+    ['PayPal via Braintree', 'braintree'],
+  ])('%s: createElements into one container', (_name, gateway) => {
+    let buttons;
+    let element;
+    let payment;
+
+    const pageElement = () => ({
+      id: 'paypal-button',
+      classList: { add: jest.fn() },
+    });
+
+    const createElements = () => payment.createElements({ paypal: {} });
+
+    // The containers of the buttons rendered and not closed
+    const shownButtons = () =>
+      buttons
+        .filter((button) => button.close.mock.calls.length === 0)
+        .flatMap((button) => button.render.mock.calls.map(([to]) => to));
+
+    beforeEach(() => {
+      buttons = [];
+
+      global.window.paypal = {
+        FUNDING: { PAYPAL: 'paypal' },
+        Buttons: jest.fn(() => {
+          const button = {
+            render: jest.fn(),
+            close: jest.fn(),
+            isEligible: () => true,
+          };
+
+          buttons.push(button);
+
+          return button;
+        }),
+      };
+
+      global.window.braintree = {
+        client: { create: jest.fn() },
+        paypalCheckout: { create: jest.fn() },
+      };
+
+      element = pageElement();
+
+      global.document = { getElementById: jest.fn(() => element) };
+
+      // The PayPal scripts take a while to load
+      paymentMock.loadScripts.mockImplementation(
+        () => new Promise((resolve) => setTimeout(resolve, 10)),
+      );
+
+      payment = new PaymentController(request, options);
+      payment._getPaymentMethods = async () => ({
+        paypal: { ...methods.paypal, gateway },
+      });
+      payment.payment.getCart = async () => ({
+        capture_total: 10,
+        currency: 'EUR',
+      });
+    });
+
+    it('should render one button when two calls overlap', async () => {
+      await Promise.all([createElements(), createElements()]);
+
+      expect(shownButtons()).toEqual([element]);
+      expect(buttons[0].render).not.toHaveBeenCalled();
+      expect(buttons[1].render).toHaveBeenCalledWith(element);
+      expect(paymentMock.onError).not.toHaveBeenCalled();
+    });
+
+    it('should render nothing from a superseded call whose element was replaced while it loaded', async () => {
+      const firstCall = createElements();
+
+      // The host remounts while the first call loads: a new element takes the id
+      await new Promise((resolve) => setTimeout(resolve));
+      element = pageElement();
+
+      await Promise.all([firstCall, createElements()]);
+
+      expect(shownButtons()).toEqual([element]);
+      expect(buttons[0].render).not.toHaveBeenCalled();
+      expect(paymentMock.onError).not.toHaveBeenCalled();
+    });
+
+    it('should render once into the element that has the id now when it was replaced while the only call loaded', async () => {
+      const call = createElements();
+
+      // The host re-renders its markup: a new element takes the id
+      await new Promise((resolve) => setTimeout(resolve));
+      element = pageElement();
+
+      await call;
+
+      expect(shownButtons()).toEqual([element]);
+      expect(buttons[0].render).toHaveBeenCalledTimes(1);
+      expect(paymentMock.onError).not.toHaveBeenCalled();
+    });
+
+    it('should leave no unhandled rejection when closing the earlier button fails', async () => {
+      const unhandled = jest.fn();
+
+      process.on('unhandledRejection', unhandled);
+
+      try {
+        await createElements();
+        buttons[0].close.mockRejectedValue(new Error('Already closed'));
+        await createElements();
+        await new Promise((resolve) => setTimeout(resolve));
+      } finally {
+        process.off('unhandledRejection', unhandled);
+      }
+
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(buttons[1].render).toHaveBeenCalledWith(element);
+    });
+
+    it('should close the earlier button before rendering the next one', async () => {
+      await createElements();
+      await createElements();
+
+      expect(shownButtons()).toEqual([element]);
+      expect(buttons[0].close).toHaveBeenCalledTimes(1);
+      expect(buttons[0].close.mock.invocationCallOrder[0]).toBeLessThan(
+        buttons[1].render.mock.invocationCallOrder[0],
+      );
     });
   });
 });
