@@ -185,7 +185,7 @@ export type ResultsResponseCamel<T> = ConvertSnakeToCamelCase<
   ResultsResponse<T>
 >;
 
-// A Turnstile token, for a store that requires a CAPTCHA to submit orders and save cards
+// A Turnstile token, for a store that requires a CAPTCHA to submit orders
 type CaptchaInputCase = MakeCase<
   { captcha_token?: string },
   { captchaToken?: string }
@@ -297,9 +297,7 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
     listCards(query?: object): Promise<ResultsResponseCase<CardCase[C]>[C]>;
     /** @deprecated use `listCards` instead */
     getCards(query?: object): Promise<ResultsResponseCase<CardCase[C]>[C]>;
-    createCard(
-      input: CardCase[C] & CaptchaInputCase[C],
-    ): Promise<CardCase[C] | ErrorResponse>;
+    createCard(input: CardCase[C]): Promise<CardCase[C] | ErrorResponse>;
 
     updateCard(
       id: string,
