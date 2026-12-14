@@ -383,6 +383,17 @@ describe('cart', () => {
       );
       expect(fetch.mock.calls[0][1]).toHaveProperty('method', 'post');
     });
+
+    it('should send the captcha token', async () => {
+      await api.cart.submitOrder({ captcha_token: 'token' });
+
+      expect(fetch.mock.calls[0][0]).toEqual(
+        `https://test.swell.store/api/cart/order`,
+      );
+      expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+        captcha_token: 'token',
+      });
+    });
   });
 
   describe('getOrder', () => {
