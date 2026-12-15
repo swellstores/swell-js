@@ -345,6 +345,30 @@ it('lets custom updates delegate to the native API without blocking a second wri
   ]);
 });
 
+it('reconciles an uncertain native write after an explicit custom read', async () => {
+  const client = create({
+    initialCart: undefined,
+    getCart: async () => ({ ...fullCart, id: 'provider' }),
+    updateCart: (input) => client.put('/cart', input),
+  });
+  fetch.mockRejectOnce(new Error('lost'));
+  await expect(client.cart.addItem('p')).rejects.toThrow('lost');
+  await expect(client.cart.get()).resolves.toMatchObject({ id: 'provider' });
+  fetch.mockResponseOnce(JSON.stringify(fullCart));
+  fetch.mockResponseOnce(JSON.stringify(fullCart));
+  await expect(client.cart.update({ comments: 'new action' })).resolves.toEqual(
+    fullCart,
+  );
+  expect(fetch.mock.calls.map(([, request]) => request.method)).toEqual([
+    'post',
+    'get',
+    'put',
+  ]);
+  expect(fetch.mock.calls[2][1].headers['Swell-Cart-If-Match']).toBe(
+    fullCart.id,
+  );
+});
+
 it('observes a pending checkout hook when subscription starts on the main cart', async () => {
   const saving = deferred();
   const checkoutCart = { ...fullCart, settings: { store: {} } };

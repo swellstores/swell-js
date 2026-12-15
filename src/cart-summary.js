@@ -104,6 +104,10 @@ export default function cartSummary(options) {
 
   function publish(next, expected = next === null ? 'none' : next?.id) {
     expectedCart = expected;
+    publishSnapshot(next);
+  }
+
+  function publishSnapshot(next) {
     if (pendingExternalWrites) next = undefined;
     if (
       snapshot === next ||
@@ -355,7 +359,7 @@ export default function cartSummary(options) {
     const stamp = ++externalSequence;
     if (write) {
       pendingExternalWrites++;
-      if (overlap && active) publish(undefined, expectedCart);
+      if (overlap && active) publishSnapshot(undefined);
     }
 
     function finish(cart, failed) {
@@ -381,11 +385,15 @@ export default function cartSummary(options) {
         }
       }
       if (current && !failed) {
-        publish(write && next === null ? undefined : next, expectedCart);
+        // After an explicit provider read, the next native action can reconcile
+        // against its own cart. Keep the provider's id out of that condition.
+        if (!write && cart !== undefined && readBeforeWrite === 'required')
+          readBeforeWrite = 'on-action';
+        publishSnapshot(write && next === null ? undefined : next);
       } else if (write) {
         // A late subscription or overlapping write needs a fresh observation.
         // A provider reply cannot establish the native transport's cart id.
-        publish(undefined, expectedCart);
+        publishSnapshot(undefined);
       }
       if (write) signal();
     }
@@ -435,7 +443,8 @@ export default function cartSummary(options) {
       throw changed();
     // A raw read during a mutation can still return its full response to
     // its caller. Only the mutation can confirm the resulting count.
-    if (!write && (writes || pendingExternalWrites)) return work();
+    if (!write && (writes || (pendingExternalWrites && !readBeforeWrite)))
+      return work();
     const externalStamp = externalSequence;
     const stamp = ++sequence;
     const expected = expectedCart || '*';

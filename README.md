@@ -32,7 +32,7 @@ const client = swell.create('<store-id>', '<public-key>', {
 
 Without these handlers the client can't save the session token the API returns, so every call starts a new session with an empty cart, and the client warns once. Catalog reads need no session. Rules for render passes, caching and static pages: [Clients and sessions](https://github.com/swellstores/skills/blob/main/skills/swell-frontend-api/references/clients-sessions.md).
 
-For observed cart reads on the server, pass an explicit shopper token in the `session` option. Supplying `X-Session` through `headers` makes the credential source ambiguous to the observer and the read rejects with `cart_session_changed`. A read-only adapter can pass `isCartAbsent()` on a fresh client to confirm that the current request has no cart access.
+For observed reads through the built-in Storefront API on the server, pass an explicit shopper token in the `session` option. Supplying `X-Session` through `headers` makes the credential source ambiguous to the observer and the read rejects with `cart_session_changed`. A read-only adapter can pass `isCartAbsent()` on a fresh client to confirm that the current request has no cart access.
 
 ## Custom cart providers
 
