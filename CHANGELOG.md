@@ -4,6 +4,8 @@
 
 ### Added
 
+- `cart.submitOrder()` takes an optional input, sent as the body of `POST /cart/order`. A store whose custom checkout requires a CAPTCHA for Frontend API orders needs `{ captcha_token }` (`{ captchaToken }` with `useCamelCase`), a Cloudflare Turnstile token.
+
 - `attribution: 'auto' | 'wait' | 'off'` controls automatic collection of ad attribution. The banner can submit an explicit choice in all three modes. `off` makes no attribution request and sends no `X-Visitor` header, whatever the store's setting.
 - `consent.set()` resolves with `saved`: `true` when the gateway stored the choice, `false` together with `capture: false` when Swell records nothing for the request (capture is disabled, the page is on the store's custom domain, or the request comes from a crawler).
 

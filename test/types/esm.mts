@@ -78,3 +78,10 @@ void camelClient.consent.set({ analytics: false }).then((result) => result.sale_
 export const taxCode: Promise<string | undefined> = camelClient.cart
   .getShippingRates()
   .then((rating) => rating?.services?.[0]?.taxCode);
+
+// A Turnstile token goes with the order, in the client's case
+void client.cart.submitOrder({ captcha_token: 'token' });
+void camelClient.cart.submitOrder({ captchaToken: 'token' });
+void client.cart.submitOrder();
+// @ts-expect-error A snake_case client passes captcha_token.
+void client.cart.submitOrder({ captchaToken: 'token' });

@@ -156,8 +156,14 @@ function methods(api, options) {
       ];
     },
 
-    async submitOrder() {
-      const result = await this.requestStateChange('post', '/cart/order');
+    // input: { captcha_token } when the store requires a CAPTCHA to submit orders
+    async submitOrder(input = undefined) {
+      const result = await this.requestStateChange(
+        'post',
+        '/cart/order',
+        undefined,
+        input,
+      );
       if (result.errors) {
         return result;
       }
