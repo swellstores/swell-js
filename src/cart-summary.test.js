@@ -306,3 +306,484 @@ it.each(['expired', 'HTTP preview'])(
     expect(fetch.mock.calls[0][1].headers['Swell-Cart-If-Match']).toBe('cart');
   },
 );
+
+it.each(['before add', 'during add', 'after add'])(
+  'keeps the first cart on reload when settings issues a session %s',
+  async (order) => {
+    const c = await hydrated(seed(null));
+    let settingsReply;
+    fetch.mockResponseOnce(
+      () =>
+        new Promise((resolve) => {
+          settingsReply = resolve;
+        }),
+    );
+    const settings = c.get('/settings');
+    const finishSettings = () =>
+      settingsReply({ body: '{}', headers: { 'X-Session': 'empty:session' } });
+    if (order === 'before add') {
+      finishSettings();
+      await settings;
+    }
+    let addReply;
+    fetch.mockResponseOnce(
+      () =>
+        new Promise((resolve) => {
+          addReply = resolve;
+        }),
+    );
+    const add = c.cart.addItem('p');
+    await tick();
+    if (order === 'during add') {
+      finishSettings();
+      await settings;
+    }
+    addReply({
+      body: JSON.stringify(summary(1)),
+      headers: { 'X-Session': 'cart:session' },
+    });
+    await add;
+    if (order === 'after add') {
+      finishSettings();
+      await settings;
+    }
+    const next = await hydrated(seed(summary(1), 'cart:session'));
+    expect(next.cart.getSummary()).toEqual(summary(1));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('uses a locale rotation for the next guarded add', async () => {
+  const c = await hydrated(seed(summary(2)));
+  fetch.mockResponseOnce('{}', { headers: { 'X-Session': 'locale:session' } });
+  await c.put('/session', { locale: 'de' });
+  fetch.mockResponseOnce(JSON.stringify(summary(3)));
+  await c.cart.addItem('p');
+  expect(fetch.mock.calls[1][1].headers).toMatchObject({
+    'X-Session': 'locale:session',
+    'Swell-Cart-If-Match': 'cart',
+  });
+});
+
+it.each([false, true])(
+  'rotates a packed cookie with a matching standalone cookie present = %s',
+  async (direct) => {
+    const packed = { 'swell-session': 'old:session', 'swell-currency': 'EUR' };
+    cookies['swell-data'] = JSON.stringify(packed);
+    if (direct) cookies['swell-session'] = 'old:session';
+    const c = await hydrated(seed(summary(1), 'old:session'));
+    fetch.mockResponseOnce(JSON.stringify(summary(2)), {
+      headers: { 'X-Session': 'new:session' },
+    });
+    await c.cart.addItem('p');
+    expect(JSON.parse(cookies['swell-data'])).toEqual({
+      ...packed,
+      'swell-session': 'new:session',
+    });
+    expect(cookies['swell-session']).toBe(direct ? 'new:session' : undefined);
+    const next = await hydrated(seed(summary(2), 'new:session'));
+    fetch.mockResponseOnce(JSON.stringify(summary(3)));
+    await next.cart.addItem('next');
+    expect(next.cart.getSummary()).toEqual(summary(3));
+  },
+);
+
+it.each(['queued', 'next click'])(
+  'reads the cart created by a refused add before a %s add',
+  async (when) => {
+    const c = await hydrated(seed(null));
+    fetch.mockResponseOnce('{"error":"sold out"}', {
+      status: 400,
+      headers: { 'X-Session': 'cart:session' },
+    });
+    fetch.mockResponseOnce(JSON.stringify(summary(0)));
+    fetch.mockResponseOnce(JSON.stringify(summary(1)));
+    const bad = c.cart.addItem('sold-out');
+    const next = when === 'queued' ? c.cart.addItem('available') : undefined;
+    await expect(bad).rejects.toThrow('sold out');
+    await (next || c.cart.addItem('available'));
+    expect(
+      fetch.mock.calls.map(([url, opts]) => [
+        opts.method,
+        new URL(url).pathname,
+      ]),
+    ).toEqual([
+      ['post', '/api/cart/items'],
+      ['get', '/api/cart'],
+      ['post', '/api/cart/items'],
+    ]);
+    expect(fetch.mock.calls[2][1].headers).toMatchObject({
+      'X-Session': 'cart:session',
+      'Swell-Cart-If-Match': 'cart',
+    });
+    expect(c.cart.getSummary()).toEqual(summary(1));
+  },
+);
+
+it.each(['navigation', 'restoration', 'storage'])(
+  'uses a cart precondition on the first click after %s',
+  async (mode) => {
+    const initial = seed(summary(2));
+    if (mode === 'navigation')
+      window.performance = {
+        getEntriesByType: () => [{ type: 'back_forward' }],
+      };
+    const c = mode === 'navigation' ? client(initial) : await hydrated(initial);
+    if (mode === 'restoration') {
+      events.pagehide({});
+      events.pageshow({ persisted: true });
+    }
+    if (mode === 'storage') events.storage({ key: null });
+    expect(c.cart.getSummary()).toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockResponseOnce(JSON.stringify(summary(3)));
+    await c.cart.addItem('p');
+    expect(fetch.mock.calls[0][1].headers['Swell-Cart-If-Match']).toBe('cart');
+    expect(c.cart.getSummary()).toEqual(summary(3));
+  },
+);
+
+it.each(['split', 'slashes', 'query'])(
+  'does not publish an order submitted with %s',
+  async (mode) => {
+    const c = await hydrated(seed(summary(1)));
+    fetch.mockResponseOnce(JSON.stringify({ id: 'order', item_quantity: 3 }));
+    if (mode === 'split') await c.request('post', '/cart', 'order');
+    if (mode === 'slashes') await c.post('/cart/order/');
+    if (mode === 'query') await c.post('cart/order/?option=1');
+    expect(c.cart.getSummary()).toBeUndefined();
+    fetch.mockResponseOnce(JSON.stringify(summary(1)));
+    await c.post('cart/items', { product_id: 'p' });
+    expect(c.cart.getSummary()).toEqual(summary(1));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(['before', 'after'])(
+  'discards an overlapping read that completes %s an uncertain write',
+  async (when) => {
+    const c = await hydrated(seed(summary(2)));
+    let fail, finish;
+    fetch.mockResponseOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    fetch.mockResponseOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const add = c.cart.addItem('p');
+    const read = c.get('cart/');
+    await tick();
+    if (when === 'before') {
+      finish(JSON.stringify(summary(2)));
+      await read;
+    }
+    fail(new Error('lost'));
+    await expect(add).rejects.toThrow('lost');
+    if (when === 'after') {
+      finish(JSON.stringify(summary(2)));
+      await read;
+    }
+    expect(c.cart.getSummary()).toBeUndefined();
+    fetch.mockResponseOnce(JSON.stringify(summary(3)));
+    await c.cart.get();
+    expect(c.cart.getSummary()).toEqual(summary(3));
+  },
+);
+
+it('keeps the first cart when a second client gets a settings token during the add', async () => {
+  const a = await hydrated(seed(null));
+  const b = await hydrated(seed(null));
+  let finish;
+  fetch.mockResponseOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const add = a.cart.addItem('p');
+  await tick();
+  fetch.mockResponseOnce('{}', { headers: { 'X-Session': 'empty:session' } });
+  await b.get('settings');
+  finish({
+    body: JSON.stringify(summary(1)),
+    headers: { 'X-Session': 'cart:session' },
+  });
+  await add;
+  expect(cookies['swell-session']).toBe('cart:session');
+  expect(a.cart.getSummary()).toEqual(summary(1));
+});
+
+it.each(['ignored', 'throws'])(
+  'returns the add result and drops the count when cookie writeback is %s',
+  async (mode) => {
+    const c = await hydrated(seed(null), {
+      setCookie() {
+        if (mode === 'throws') throw new Error('storage');
+      },
+    });
+    fetch.mockResponseOnce(JSON.stringify(summary(1)), {
+      headers: { 'X-Session': 'cart:session' },
+    });
+    await expect(c.cart.addItem('p')).resolves.toEqual(summary(1));
+    expect(c.cart.getSummary()).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('isolates an explicitly cleared per-call session', async () => {
+  const c = await hydrated(seed(summary(1), 'fixed:session'), {
+    session: 'fixed:session',
+  });
+  fetch.mockResponseOnce(JSON.stringify({ id: 'other', item_quantity: 9 }));
+  await c.request('get', 'cart', undefined, undefined, { session: undefined });
+  expect(fetch.mock.calls[0][1].headers['X-Session']).toBeUndefined();
+  expect(c.cart.getSummary()).toEqual(summary(1));
+});
+
+it('does not republish the old cart while recovery is running', async () => {
+  const c = await hydrated(seed(summary(1)));
+  const seen = [];
+  c.cart.subscribe(() => seen.push(c.cart.getSummary()));
+  let finish;
+  fetch.mockResponseOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const recovered = c.cart.recover('checkout');
+  await tick();
+  fetch.mockResponseOnce(JSON.stringify(summary(1)));
+  await expect(c.get('/cart')).resolves.toEqual(summary(1));
+  const next = { id: 'recovered', item_quantity: 3 };
+  finish(JSON.stringify(next));
+  await recovered;
+  expect(seen).toEqual([undefined, next]);
+});
+
+it('drops the old observation when an account read changes the signed-in session', async () => {
+  cookies['swell-session'] = 'guest:session';
+  const c = await hydrated(seed(summary(3), 'guest:session'));
+  fetch.mockResponseOnce('{}', { headers: { 'X-Session': 'account:session' } });
+  await c.account.get();
+  expect(c.cart.getSummary()).toBeUndefined();
+  await expect(c.cart.addItem('p')).rejects.toMatchObject({
+    code: 'cart_session_changed',
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it.each(['same', 'other'])(
+  'reconciles a rotated credential on Back before writing to the %s cart',
+  async (which) => {
+    cookies['swell-session'] = 'one:session';
+    const c = await hydrated(seed(summary(1), 'one:session'));
+    c.cart.subscribe(() => {});
+    events.pagehide({});
+    cookies['swell-session'] = 'two:session';
+    events.pageshow({ persisted: true });
+    events.storage({ key: null });
+    const now = { ...summary(2), id: which === 'same' ? 'cart' : 'different' };
+    fetch.mockResponseOnce(JSON.stringify(now));
+    fetch.mockResponseOnce(JSON.stringify({ ...now, item_quantity: 3 }));
+    const failure = await c.cart.addItem('p').then(
+      () => null,
+      (error) => error.code,
+    );
+    expect(failure).toBe(which === 'other' ? 'cart_session_changed' : null);
+    expect(fetch.mock.calls.length).toBe(which === 'other' ? 1 : 2);
+    expect(c.cart.getSummary()).toEqual(
+      which === 'other' ? now : { ...now, item_quantity: 3 },
+    );
+    if (failure) await c.cart.addItem('p');
+    expect(fetch.mock.calls.map(([, r]) => r.method)).toEqual(['get', 'post']);
+    expect(fetch.mock.calls[1][1].headers['Swell-Cart-If-Match']).toBe(now.id);
+  },
+);
+
+it('allows a new action after a guarded 409 without replaying the refused add', async () => {
+  const c = await hydrated(seed(summary(2)));
+  fetch.mockResponseOnce(
+    '{"error":{"code":"cart_session_changed","message":"changed"}}',
+    { status: 409 },
+  );
+  await expect(c.cart.addItem('first')).rejects.toMatchObject({ status: 409 });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  fetch.mockResponseOnce('null');
+  fetch.mockResponseOnce(JSON.stringify({ id: 'next', item_quantity: 1 }));
+  await c.cart.addItem('second');
+  expect(fetch.mock.calls[2][1].headers['Swell-Cart-If-Match']).toBe('none');
+  expect(JSON.parse(fetch.mock.calls[2][1].body).product_id).toBe('second');
+});
+
+it('keeps login session ownership when settings answers first, then reconciles on the next action', async () => {
+  const c = await hydrated(seed(null));
+  let finish;
+  fetch.mockResponseOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const login = c.post('account/login', { email: 'fixture@example.test' });
+  fetch.mockResponseOnce('{}', {
+    headers: { 'X-Session': 'settings:session' },
+  });
+  await c.get('settings');
+  finish({ body: '{}', headers: { 'X-Session': 'account:session' } });
+  await login;
+  fetch.mockResponseOnce(JSON.stringify(summary(1)));
+  fetch.mockResponseOnce(JSON.stringify(summary(2)));
+  await c.cart.addItem('p');
+  expect(fetch.mock.calls[2][1].headers['X-Session']).toBe('account:session');
+  expect(fetch.mock.calls[3][1].headers['Swell-Cart-If-Match']).toBe('cart');
+});
+
+it('dispatches a cart-named app function without observing its body', async () => {
+  const c = await hydrated(seed(null));
+  fetch.mockResponseOnce(JSON.stringify(summary(9)), {
+    headers: { 'X-Session': 'function:session' },
+  });
+  await expect(
+    c.functions.post('my-app', 'cart', { x: true }),
+  ).resolves.toEqual(summary(9));
+  expect(fetch.mock.calls[0][0]).toBe(origin + '/functions/my-app/cart');
+  expect(fetch.mock.calls[0][1].headers['Swell-Cart-If-Match']).toBeUndefined();
+  expect(cookies['swell-session']).toBe('function:session');
+  expect(c.cart.getSummary()).toBe(null);
+});
+
+it.each(['subscribe', 'reinit'])(
+  'fences the session from an unobserved first add on %s',
+  async (which) => {
+    const c = swell.create('store', 'pk', opt);
+    let finish;
+    fetch.mockResponseOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const pending = c.cart.addItem('p');
+    if (which === 'reinit') c.init('store', 'pk', opt);
+    const off = c.cart.subscribe(() => {});
+    finish({
+      body: JSON.stringify(summary(1)),
+      headers: { 'X-Session': 'cart:session' },
+    });
+    await pending;
+    expect(cookies['swell-session']).toBe(
+      which === 'subscribe' ? 'cart:session' : undefined,
+    );
+    off();
+  },
+);
+
+it.each(['packed', 'settings'])(
+  'preserves the first add across a mid-flight subscription with %s',
+  async (which) => {
+    if (which === 'packed')
+      cookies['swell-data'] = '{"swell-session":"old:token","currency":"EUR"}';
+    const c = swell.create('store', 'pk', opt);
+    let finish;
+    fetch.mockResponseOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const add = c.cart.addItem('p');
+    const off = c.cart.subscribe(() => {});
+    if (which === 'settings') {
+      fetch.mockResponseOnce('{}', {
+        headers: { 'X-Session': 'settings:session' },
+      });
+      await c.get('settings');
+    }
+    finish({
+      body: JSON.stringify(summary(1)),
+      headers: { 'X-Session': 'cart:session' },
+    });
+    await add;
+    expect(cookies['swell-session']).toBe(
+      which === 'packed' ? undefined : 'cart:session',
+    );
+    expect(JSON.parse(cookies['swell-data'] || 'null')).toEqual(
+      which === 'packed'
+        ? { 'swell-session': 'cart:session', currency: 'EUR' }
+        : null,
+    );
+    off();
+  },
+);
+
+it('does not adopt a foreign per-call credential when the first subscriber mounts', async () => {
+  const c = swell.create('store', 'pk', opt);
+  let finish;
+  fetch.mockResponseOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const read = c.request('get', 'cart', undefined, undefined, {
+    headers: { 'X-Session': 'other:shopper' },
+  });
+  const off = c.cart.subscribe(() => {});
+  finish({
+    body: JSON.stringify(summary(9)),
+    headers: { 'X-Session': 'other:reply' },
+  });
+  await read;
+  expect(cookies['swell-session']).toBeUndefined();
+  expect(c.cart.getSummary()).toBeUndefined();
+  off();
+});
+
+it('stops the next action if reconciliation of a refused coupon finds a different cart', async () => {
+  const c = await hydrated(seed(summary(1)));
+  fetch.mockResponseOnce('{"error":"invalid coupon"}', { status: 400 });
+  await expect(c.cart.applyCoupon('invalid')).rejects.toThrow('invalid coupon');
+  const current = { id: 'replacement', item_quantity: 2 };
+  fetch.mockResponseOnce(JSON.stringify(current));
+  await expect(c.cart.addItem('p')).rejects.toMatchObject({
+    code: 'cart_session_changed',
+  });
+  expect(c.cart.getSummary()).toEqual(current);
+  expect(fetch.mock.calls.map(([, r]) => r.method)).toEqual(['put', 'get']);
+});
+
+it('keeps the first cart when settings responds before the component starts observing', async () => {
+  const c = swell.create('store', 'pk', opt);
+  let settingsReply, addReply;
+  fetch.mockResponseOnce(
+    () =>
+      new Promise((resolve) => {
+        settingsReply = resolve;
+      }),
+  );
+  fetch.mockResponseOnce(
+    () =>
+      new Promise((resolve) => {
+        addReply = resolve;
+      }),
+  );
+  const settings = c.get('settings');
+  const add = c.cart.addItem('p');
+  settingsReply({ body: '{}', headers: { 'X-Session': 'settings:session' } });
+  await settings;
+  const off = c.cart.subscribe(() => {});
+  addReply({
+    body: JSON.stringify(summary(1)),
+    headers: { 'X-Session': 'cart:session' },
+  });
+  await add;
+  expect(cookies['swell-session']).toBe('cart:session');
+  off();
+});

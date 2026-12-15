@@ -3,12 +3,17 @@ import { getCookie } from './cookie';
 // One listener per browser window. Only active subscribers retain a client.
 // A client without subscribers checks the revision on its next access.
 const pages = new WeakMap();
+const windowWrites = new WeakMap();
 const SIGNAL = 'swell:cart-change:';
 
 function pageChanges() {
   if (typeof window === 'undefined' || !window.addEventListener) return;
   if (pages.has(window)) return pages.get(window);
-  const page = { revision: 0, stores: new Map(), listeners: new Set() };
+  const page = {
+    revision: 0,
+    stores: new Map(),
+    listeners: new Set(),
+  };
   function change(key, source) {
     if (key) page.stores.set(key, (page.stores.get(key) || 0) + 1);
     else page.revision++;
@@ -65,11 +70,32 @@ export default function cartSummary(options) {
   let key;
   let revision;
   let pendingSeed;
-  let needsRead = false;
+  // 'required' needs an explicit full read after a scope change. 'on-action'
+  // allows the next user action to reconcile a refusal before it writes.
+  let readBeforeWrite;
   let identityChanges = 0;
+  let writes = 0;
+  const localWrites = new Map();
 
-  function publish(next) {
-    expectedCart = next === null ? 'none' : next?.id;
+  function writeCounts() {
+    if (typeof window === 'undefined') return localWrites;
+    if (!windowWrites.has(window)) windowWrites.set(window, new Map());
+    return windowWrites.get(window);
+  }
+
+  function trackSessionWrite() {
+    const counts = writeCounts();
+    const scopeKey = key;
+    counts.set(scopeKey, (counts.get(scopeKey) || 0) + 1);
+    return () => {
+      const remaining = counts.get(scopeKey) - 1;
+      if (remaining) counts.set(scopeKey, remaining);
+      else counts.delete(scopeKey);
+    };
+  }
+
+  function publish(next, expected = next === null ? 'none' : next?.id) {
+    expectedCart = expected;
     if (
       snapshot === next ||
       (snapshot &&
@@ -140,7 +166,8 @@ export default function cartSummary(options) {
 
   function invalidate(requireRead = false) {
     generation++;
-    needsRead = requireRead;
+    writes = 0;
+    readBeforeWrite = requireRead ? 'required' : undefined;
     publish(undefined);
   }
 
@@ -149,9 +176,21 @@ export default function cartSummary(options) {
     const token = currentSession();
     const version = pageRevision();
     if (credential !== token || revision !== version) {
+      const sameToken = credential === token;
+      const previousCart = expectedCart;
+      const mustRefresh = readBeforeWrite === 'on-action';
+      const canRefresh =
+        token !== undefined &&
+        !identityChanges &&
+        readBeforeWrite !== 'required';
       credential = token;
       revision = version;
       invalidate(true);
+      if (canRefresh) {
+        expectedCart = previousCart;
+        readBeforeWrite =
+          sameToken && previousCart && !mustRefresh ? undefined : 'on-action';
+      }
     }
     return generation;
   }
@@ -185,18 +224,19 @@ export default function cartSummary(options) {
       return;
     if (
       !Number.isFinite(initial.issuedAt) ||
-      !Number.isFinite(initial.expiresAt) ||
-      window.performance?.getEntriesByType?.('navigation')[0]?.type ===
-        'back_forward'
+      !Number.isFinite(initial.expiresAt)
     )
       return;
+    let stale =
+      window.performance?.getEntriesByType?.('navigation')[0]?.type ===
+      'back_forward';
     try {
       const [lastChange] = JSON.parse(window.localStorage.getItem(key)) || [];
       if (
         lastChange >=
         Math.max(initial.issuedAt, window.performance?.timeOrigin || 0)
       )
-        return;
+        stale = true;
     } catch {
       /* No persistent storage on this page. */
     }
@@ -204,7 +244,7 @@ export default function cartSummary(options) {
       // Local HTTP previews can still make a conditional write. The gateway
       // checks the id against its own session before touching that cart.
       expectedCart = cart?.id || 'none';
-      needsRead = false;
+      readBeforeWrite = undefined;
       return;
     }
     const front = new Headers(options.headers).get('Swell-Storefront-Id');
@@ -233,15 +273,15 @@ export default function cartSummary(options) {
     // API sees. A full read will resolve it on interaction.
     if (!credential && cart && new URL(options.url).origin !== location.origin)
       return;
-    needsRead = false;
-    if (Date.now() > initial.expiresAt + 5000) {
+    readBeforeWrite = undefined;
+    if (stale || Date.now() > initial.expiresAt + 5000) {
       expectedCart = cart?.id || 'none';
       return;
     }
     publish(cart);
   }
 
-  function init(opt) {
+  function init(opt, enableOnly = false) {
     page?.listeners.delete(check);
     active = Object.hasOwn(opt, 'initialCart') || listeners.size > 0;
     identityChanges = 0;
@@ -249,18 +289,18 @@ export default function cartSummary(options) {
     key = SIGNAL + JSON.stringify([options.store, options.key, options.url]);
     revision = pageRevision();
     credential = active ? currentSession() : undefined;
-    invalidate(false);
+    if (!enableOnly) invalidate(false);
     if (page && listeners.size) page.listeners.add(check);
     pendingSeed = undefined;
     if (active && clientVersion === 0 && opt.initialCart) {
-      needsRead = true;
+      readBeforeWrite = 'required';
       pendingSeed = seed(opt.initialCart, generation).catch(() => {});
     }
-    clientVersion++;
+    if (!enableOnly) clientVersion++;
   }
 
   function startObserving() {
-    if (!active && options.getCookie) init({ initialCart: undefined });
+    if (!active && options.getCookie) init({ initialCart: undefined }, true);
   }
 
   function subscribe(listener) {
@@ -273,63 +313,98 @@ export default function cartSummary(options) {
     };
   }
 
-  async function observe(kind, work) {
+  function uncertain(canRefresh, expected) {
+    sequence++;
+    readBeforeWrite = canRefresh ? 'on-action' : 'required';
+    publish(undefined, expected);
+  }
+
+  async function observe(kind, work, readCurrent) {
     if (!active) return work();
     const scope = check();
     if (pendingSeed) await pendingSeed;
     const write = kind !== 'read';
     if (
+      write &&
+      readBeforeWrite === 'on-action' &&
+      readCurrent &&
+      scope === check()
+    ) {
+      const previousCart = expectedCart;
+      await readCurrent();
+      // A new token can still belong to the same cart. If the read found
+      // another one, publish it and let the shopper choose the next action.
+      if (previousCart && expectedCart !== previousCart) throw changed();
+    }
+    if (
       scope !== check() ||
       identityChanges ||
       credential === undefined ||
-      (write && needsRead)
+      (write && readBeforeWrite)
     )
       throw changed();
+    // A raw read during a mutation can still return its full response to
+    // its caller. Only the mutation can confirm the resulting count.
+    if (!write && writes) return work();
     const stamp = ++sequence;
     const expected = expectedCart || '*';
+    // A refused first add can create a cart. An existing id remains useful
+    // when the next user action reconciles an ordinary validation error.
+    const existingCart = expectedCart === 'none' ? undefined : expectedCart;
+    const finish = write && trackSessionWrite();
+    if (write) writes++;
     if (kind === 'recover') publish(undefined);
     try {
       const result = await work(write ? expected : undefined);
       if (scope === check() && stamp === sequence) {
         if (result?.errors || result?.error) {
-          if (write) {
-            needsRead = true;
-            publish(undefined);
-          }
+          if (write) uncertain(true, existingCart);
         } else if (kind === 'order') {
           publish(undefined);
         } else {
           const next = project(result);
           if (next !== undefined && (next !== null || !write)) {
-            needsRead = false;
+            readBeforeWrite = undefined;
             publish(next);
           } else if (write || (result?.id && result.id !== snapshot?.id)) {
-            needsRead = true;
-            publish(undefined);
+            uncertain(false);
           }
         }
       }
       // Overlapping raw requests can complete in either order. An earlier
       // write may have landed after the last observation.
-      if (write && scope === generation && stamp !== sequence) {
-        needsRead = true;
-        publish(undefined);
+      else if (write && scope === generation && stamp !== sequence) {
+        uncertain(false);
       }
       return result;
     } catch (error) {
-      if (scope === check() && stamp === sequence && write) {
-        needsRead = true;
-        publish(undefined);
+      if (scope === check() && write) {
+        const refused =
+          error.status >= 400 &&
+          error.status < 500 &&
+          ![408, 409].includes(error.status);
+        const staleCart =
+          error.status === 409 && error.code === 'cart_session_changed';
+        uncertain(
+          stamp === sequence && (refused || staleCart),
+          refused ? existingCart : undefined,
+        );
       }
       throw error;
     } finally {
-      if (write && scope === generation) signal();
+      if (finish) finish();
+      if (write && scope === generation) {
+        writes--;
+        signal();
+      }
     }
   }
 
   return {
     init,
     check,
+    currentSession,
+    trackSessionWrite,
     observe,
     subscribe,
     get active() {
@@ -343,20 +418,50 @@ export default function cartSummary(options) {
     assertScope(scope) {
       if (scope !== check()) throw changed();
     },
-    acceptSession(fromCart) {
+    get credential() {
+      return credential;
+    },
+    get busy() {
+      return identityChanges > 0 || writes > 0 || writeCounts().has(key);
+    },
+    saveSession(token, changesIdentity) {
+      // Keep using the cookie that carried this session, including legacy
+      // packed adapters. Read it again to retain unrelated preference updates.
+      try {
+        const direct = options.getCookie('swell-session');
+        const raw = options.getCookie('swell-data');
+        const packed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (credential && packed?.['swell-session'] === credential) {
+          const next = { ...packed, 'swell-session': token };
+          options.setCookie(
+            'swell-data',
+            typeof raw === 'string' ? JSON.stringify(next) : next,
+          );
+          if (direct) options.setCookie('swell-session', token);
+        } else {
+          options.setCookie('swell-session', token);
+        }
+      } catch {
+        // The API already answered. A cookie adapter cannot undo the write.
+      }
       credential = currentSession();
-      if (!fromCart || credential === undefined) invalidate(true);
+      if (credential !== token || changesIdentity) invalidate(true);
+      if (changesIdentity) signal();
     },
     // Account changes may overlap cart requests or each other.
     beginIdentity() {
       if (!active) return;
       identityChanges++;
+      const finish = trackSessionWrite();
       invalidate(true);
       const client = clientVersion;
       return () => {
+        finish();
         if (active && clientVersion === client && identityChanges) {
           identityChanges--;
           invalidate(true);
+          if (!identityChanges && credential !== undefined)
+            readBeforeWrite = 'on-action';
           signal();
         }
       };

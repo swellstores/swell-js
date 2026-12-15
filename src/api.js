@@ -176,67 +176,116 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
   });
 
   async function request(method, url, id, data, opt) {
-    if (!observation.active) return sendRequest(method, url, id, data, opt);
     const verb = method.toLowerCase();
-    if (
+    const hasId = data !== undefined || typeof id === 'string';
+    const route = utils.trimBoth(
+      hasId ? [utils.trimEnd(url), utils.trimStart(id)].join('/') : url,
+    );
+    const body = hasId ? data : id;
+    const requestUrl =
+      opt?.fullUrl ||
+      `${opt?.url ?? options.url}${opt?.base || ''}${opt?.path || '/api'}/${route}`;
+    const send = (cartHeaders, isolated, sessionAction) =>
+      sendRequest(
+        verb,
+        requestUrl,
+        body,
+        opt,
+        cartHeaders,
+        isolated,
+        sessionAction,
+      );
+    // Resolve the URL fetch will dispatch. App function names can be "cart".
+    const prefix = new URL(options.url + '/api/', 'http://localhost').pathname;
+    const pathname = new URL(requestUrl, 'http://localhost').pathname;
+    const path = pathname.startsWith(prefix)
+      ? utils.trimEnd(pathname.slice(prefix.length)).toLowerCase()
+      : '';
+    const identity =
       verb === 'post' &&
-      ['/account', '/account/logout', '/account/login'].includes(url)
-    ) {
-      const finish = observation.beginIdentity();
+      ['account', 'account/logout', 'account/login'].includes(path);
+    const cartRead = verb === 'get' && path === 'cart';
+    const cartWrite =
+      (verb !== 'get' && (path === 'cart' || path.startsWith('cart/'))) ||
+      (verb === 'get' && path === 'cart/shipment-rating');
+    // Per-call routes and credentials belong to another transport. Never
+    // adopt their replies or send a write under this client's observation.
+    const isolated =
+      opt &&
+      (['url', 'key', 'session', 'getCookie', 'setCookie'].some(
+        (field) => Object.hasOwn(opt, field) && opt[field] !== options[field],
+      ) ||
+        ['fullUrl', 'base', 'credentials'].some((field) => field in opt) ||
+        (path && 'path' in opt) ||
+        Object.keys(opt.headers || {}).some((name) =>
+          /^(swell-|x-session$|cookie$|authorization$)/i.test(name),
+        ));
+    if (!observation.active) {
+      if (isolated || (!cartWrite && !identity))
+        return send(undefined, isolated);
+      // A component may subscribe while this legacy mutation is in flight.
+      // Keep its session ahead of ordinary replies without enabling guards.
+      const finish = observation.trackSessionWrite();
       try {
-        return await sendRequest(method, url, id, data, opt);
+        return await send(undefined, false, 'write');
       } finally {
         finish();
       }
     }
-    const cartRead = verb === 'get' && url === '/cart';
-    const cartWrite =
-      (verb !== 'get' && (url === '/cart' || url.startsWith('/cart/'))) ||
-      (verb === 'get' && url === '/cart/shipment-rating');
-    if (!cartRead && !cartWrite) return sendRequest(method, url, id, data, opt);
-    // Per-call routes and credentials belong to another transport. Never
-    // adopt their replies or send a write under this client's observation.
-    if (
-      opt &&
-      (['url', 'key', 'session', 'getCookie', 'setCookie'].some(
-        (field) => opt[field] !== undefined && opt[field] !== options[field],
-      ) ||
-        ['fullUrl', 'base', 'path', 'credentials'].some(
-          (field) => field in opt,
-        ) ||
-        Object.keys(opt.headers || {}).some((name) =>
-          /^(swell-|x-session$|cookie$|authorization$)/i.test(name),
-        ))
-    ) {
+    if (isolated) {
       if (cartWrite)
         throw new Error('Use a separate cart client for another request scope');
-      return sendRequest(method, url, id, data, opt, undefined, true);
+      return send(undefined, true);
+    }
+    if (identity) {
+      const finish = observation.beginIdentity();
+      try {
+        return await send(undefined, false, 'transition');
+      } finally {
+        finish();
+      }
+    }
+    if (verb === 'put' && path === 'session') {
+      const scope = observation.check();
+      return api.cart.requestStateSync(() => {
+        observation.assertScope(scope);
+        return send();
+      });
+    }
+    if (!cartRead && !cartWrite) {
+      // GET/PUT account can reconcile login with the stored cart.
+      return send(undefined, false, path === 'account' ? 'check' : undefined);
     }
     const kind = cartRead
       ? 'read'
-      : url === '/cart/order'
+      : path === 'cart/order'
         ? 'order'
-        : url.startsWith('/cart/recover/')
+        : path.startsWith('cart/recover/')
           ? 'recover'
           : 'write';
-    return observation.observe(kind, (expected) =>
-      sendRequest(method, url, id, data, opt, {
-        ...(expected && { 'Swell-Cart-If-Match': expected }),
-      }),
+    return observation.observe(
+      kind,
+      (expected) => send(expected ? { 'Swell-Cart-If-Match': expected } : {}),
+      () => request('get', '/cart'),
     );
   }
 
   async function sendRequest(
-    method,
-    url,
-    id = undefined,
-    data = undefined,
-    opt = undefined,
+    reqMethod,
+    reqUrl,
+    body,
+    opt,
     cartHeaders,
     isolated = false,
+    sessionAction,
   ) {
     const observed = observation.active;
     const scope = observation.check();
+    const source = observed
+      ? observation.credential
+      : sessionAction === 'write'
+        ? observation.currentSession()
+        : undefined;
     const allOptions = {
       ...options,
       ...opt,
@@ -252,21 +301,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
     const currency =
       allOptions.currency ||
       (isCurrencyCode(cookieCurrency) ? cookieCurrency : undefined);
-    const path = allOptions.path || '/api';
-
-    const baseUrl = `${allOptions.url}${allOptions.base || ''}${path}`;
-    const reqMethod = String(method).toLowerCase();
-
-    let reqUrl = url;
-    let reqData = id;
-
-    if (data !== undefined || typeof id === 'string') {
-      reqUrl = [utils.trimEnd(url), utils.trimStart(id)].join('/');
-      reqData = data;
-    }
-
-    reqUrl = allOptions.fullUrl || `${baseUrl}/${utils.trimBoth(reqUrl)}`;
-    reqData = allOptions.useCamelCase ? utils.toSnake(reqData) : reqData;
+    const reqData = allOptions.useCamelCase ? utils.toSnake(body) : body;
 
     let reqBody;
     if (reqMethod === 'get') {
@@ -346,16 +381,32 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
 
       const responseSession = response.headers.get('X-Session');
 
-      const sameSource =
-        (!observed && !observation.active) ||
-        (scope === observation.check() &&
+      const legacy = !observed && !observation.active;
+      const currentToken =
+        options.session || options.getCookie('swell-session');
+      const priority =
+        sessionAction === 'write' ||
+        sessionAction === 'transition' ||
+        (sessionAction === 'check' && source) ||
+        cartHeaders?.['Swell-Cart-If-Match'];
+      // A settings read can answer before the first subscriber mounts. Its
+      // empty session must not displace a pending or completed first add.
+      const sameSource = legacy
+        ? reqMethod !== 'get' ||
+          priority ||
+          allOptions.setCookie !== options.setCookie ||
+          (!observation.busy && session === currentToken)
+        : !isolated &&
+          scope === observation.check() &&
+          (observed || sessionAction === 'write' ? source : session || null) ===
+            observation.credential &&
+          (priority || !observation.busy) &&
           allOptions.getCookie === options.getCookie &&
           allOptions.setCookie === options.setCookie &&
           allOptions.key === options.key &&
           allOptions.url === options.url &&
-          session === (options.session || options.getCookie('swell-session')));
+          session === currentToken;
       if (
-        !isolated &&
         sameSource &&
         (!observed || response.status !== 409) &&
         typeof responseSession === 'string' &&
@@ -367,8 +418,14 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
           options.session = responseSession;
         }
 
-        allOptions.setCookie('swell-session', responseSession);
-        if (observed) observation.acceptSession(cartHeaders !== undefined);
+        if (observation.active) {
+          observation.saveSession(
+            responseSession,
+            sessionAction === 'check' && !!source,
+          );
+        } else {
+          allOptions.setCookie('swell-session', responseSession);
+        }
 
         if (
           !sessionWarned &&
@@ -385,7 +442,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       // A failed full-cart read cannot confirm absence. Writes keep their
       // original return value; the observer drops an unusable reply.
       const requireCartBody =
-        cartHeaders && reqMethod === 'get' && url === '/cart' && response.ok;
+        cartHeaders && !cartHeaders['Swell-Cart-If-Match'] && response.ok;
       try {
         result = await response.text();
         try {
