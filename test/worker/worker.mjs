@@ -1,5 +1,6 @@
 // A storefront Worker using the built swell-js.
 import swell from '../../dist/index.mjs';
+import { createClient } from '../../dist/storefront.mjs';
 
 export default {
   async fetch() {
@@ -18,6 +19,12 @@ export default {
       (err) => ({ message: err.message, code: err.code }),
     );
 
-    return Response.json({ products, warnings, timeout });
+    const storefront = createClient({ storeId: 'test', publicKey: 'pk_test' }, {
+      transport: { type: 'swell-js-5', session: 'worker-session' },
+    });
+    const isolated = await storefront.products.list({ limit: 1 });
+    storefront.dispose();
+    return Response.json({ products, warnings, timeout, isolated });
+
   },
 };

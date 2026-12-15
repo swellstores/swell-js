@@ -91,3 +91,33 @@ void camelClient.cart.submitOrder({ captchaToken: 'token' });
 void client.cart.submitOrder();
 // @ts-expect-error A snake_case client passes captcha_token.
 void client.cart.submitOrder({ captchaToken: 'token' });
+
+import { createClient } from 'swell-js/storefront';
+import { withPayments } from 'swell-js/payments';
+
+// Same static type as the public projection from @swell/apps-sdk.
+declare const projected: PublicConfig;
+const fixed = createClient(projected, { transport: { type: 'swell-js-5' } });
+export const fixedCart: Promise<Cart | null> = fixed.cart.get();
+// @ts-expect-error A fixed client is replaced by disposing it.
+fixed.init('other', 'pk');
+// @ts-expect-error Providers are imported separately.
+fixed.payment.methods();
+const camel = createClient(projected, { transport: { type: 'swell-js-5' }, useCamelCase: true });
+export const camelPayments = withPayments(camel);
+export const camelResult: Promise<ConsentCamel> = camelPayments.consent.set({ saleOfData: false });
+camelPayments.payment.createElements({});
+// @ts-expect-error The camelCase client only accepts the camelCase input name.
+camelPayments.consent.set({ sale_of_data: false });
+// @ts-expect-error The factory requires a transport.
+createClient(projected, {});
+// @ts-expect-error A shopper credential belongs on the transport.
+createClient({ ...projected, session: 'shopper' }, { transport: { type: 'swell-js-5' } });
+
+// @ts-expect-error Public headers carry the storefront ID only.
+createClient({ ...projected, headers: { 'X-Session': 'private' } }, { transport: { type: 'swell-js-5' } });
+
+declare const saveCookie: (key: string, value: string) => void;
+createClient(projected, { transport: { type: 'swell-js-5', setCookie: saveCookie } });
+// @ts-expect-error The compatible transport reads its own writes synchronously.
+createClient(projected, { transport: { type: 'swell-js-5', setCookie: async () => {} } });

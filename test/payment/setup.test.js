@@ -53,8 +53,7 @@ describePayment(
     };
 
     beforeEach(() => {
-      StripeCardPayment.stripe = null;
-      StripeCardPayment.stripeElements = null;
+      options.providerStates = new Map();
       payment = new PaymentController(
         { ...request, card: { createToken } },
         options,
@@ -76,7 +75,13 @@ describePayment(
       it('should mount the Payment Element in setup mode without a cart', async () => {
         const { stripe, elements, element } = mockStripe();
         const checkoutElements = {};
-        StripeCardPayment.stripeElements = checkoutElements;
+        const mounted = new StripeCardPayment(
+          payment.api,
+          options,
+          {},
+          { card: {} },
+        );
+        mounted.stripeElements = checkoutElements;
 
         await payment.setupPaymentMethod({ card });
 
@@ -95,7 +100,7 @@ describePayment(
         expect(getSetupIntent).not.toHaveBeenCalled();
         expect(paymentMock.getCart).not.toHaveBeenCalled();
         // a checkout's tokenize on the same page keeps its own elements
-        expect(StripeCardPayment.stripeElements).toBe(checkoutElements);
+        expect(mounted.stripeElements).toBe(checkoutElements);
       });
 
       it('should pass onReady to the Payment Element', async () => {

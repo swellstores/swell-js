@@ -34,6 +34,27 @@ Without these handlers the client can't save the session token the API returns, 
 
 For observed reads through the built-in Storefront API on the server, pass an explicit shopper token in the `session` option. Supplying `X-Session` through `headers` makes the credential source ambiguous to the observer and the read rejects with `cart_session_changed`. A read-only adapter can pass `isCartAbsent()` on a fresh client to confirm that the current request has no cart access.
 
+## A client for one storefront
+
+Import `createClient` from `swell-js/storefront`. Pass the public configuration from `getStorefrontConfig(verified)` in `@swell/apps-sdk`. Its fields are `storeId`, `publicKey`, optional `url` and `vaultUrl`, and the optional `Swell-Storefront-Id` header. Pass the current page's cart seed and runtime options separately.
+
+```js
+import { createClient } from 'swell-js/storefront';
+
+const client = createClient(config, {
+  transport: { type: 'swell-js-5' },
+  initialCart,
+});
+
+// Load payment providers when the shopper opens a payment form.
+const { withPayments } = await import('swell-js/payments');
+const checkout = withPayments(client);
+```
+
+The 5.x transport uses the existing Storefront API and browser cookie behavior. On the server create a client per request and supply synchronous `getCookie` and `setCookie` handlers on the transport. An explicit `session`, cart hooks, CAPTCHA callback and request-local `isCartAbsent` proof also belong on the transport. A setter must finish persistence before returning. Options such as `useCamelCase`, `locale` and `attribution` belong alongside `transport`. Per-call options can override locale, currency, case, timeout and ordinary request headers.
+
+Both imports use the same cart. Native payment reads wait for preceding native cart writes. Call `client.dispose()` before replacing a client when switching store, environment or shopper. This retires queued SDK requests, drops late results and fences the SDK's cookie writer. A write already received by the store can still complete. Custom hooks own the work they dispatch to their provider.
+
 ## Custom cart providers
 
 `getCart` and `updateCart` use the adapter's own ordering. An `updateCart` hook can call `client.cart.get()` after saving. A read from another component may finish while the update is pending. Subscribing to the cart count preserves this behavior. When overlapping operations leave the resulting count uncertain, `cart.getSummary()` returns `undefined` until a later cart response confirms it.

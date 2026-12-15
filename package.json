@@ -25,6 +25,26 @@
         "types": "./types/index.d.cts",
         "default": "./dist/swell.cjs"
       }
+    },
+    "./storefront": {
+      "import": {
+        "types": "./types/storefront.d.ts",
+        "default": "./dist/storefront.mjs"
+      },
+      "require": {
+        "types": "./types/storefront.d.cts",
+        "default": "./dist/storefront.cjs"
+      }
+    },
+    "./payments": {
+      "import": {
+        "types": "./types/payments.d.ts",
+        "default": "./dist/payments.mjs"
+      },
+      "require": {
+        "types": "./types/payments.d.cts",
+        "default": "./dist/payments.cjs"
+      }
     }
   },
   "files": [

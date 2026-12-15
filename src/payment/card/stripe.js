@@ -62,44 +62,44 @@ export default class StripeCardPayment extends Payment {
 
   /** @returns {Stripe} */
   get stripe() {
-    if (!StripeCardPayment.stripe) {
+    if (!this.providerState.stripe) {
       if (window.Stripe) {
         this.stripe = window.Stripe(this.method.publishable_key, {
           apiVersion: STRIPE_API_VERSION,
         });
       }
 
-      if (!StripeCardPayment.stripe) {
+      if (!this.providerState.stripe) {
         throw new LibraryNotLoadedError('Stripe');
       }
     }
 
-    return StripeCardPayment.stripe;
+    return this.providerState.stripe;
   }
 
   /** @param {Stripe} stripe */
   set stripe(stripe) {
-    StripeCardPayment.stripe = stripe;
+    this.providerState.stripe = stripe;
   }
 
   /** @returns {StripeCardElement | StripeCardNumberElement} */
   get stripeElement() {
-    return StripeCardPayment.stripeElement;
+    return this.providerState.stripeElement;
   }
 
   /** @param {StripeCardElement | StripeCardNumberElement} stripeElement */
   set stripeElement(stripeElement) {
-    StripeCardPayment.stripeElement = stripeElement;
+    this.providerState.stripeElement = stripeElement;
   }
 
   /** @returns {import('@stripe/stripe-js').StripeElements} */
   get stripeElements() {
-    return StripeCardPayment.stripeElements;
+    return this.providerState.stripeElements;
   }
 
   /** @param {import('@stripe/stripe-js').StripeElements} stripeElements */
   set stripeElements(stripeElements) {
-    StripeCardPayment.stripeElements = stripeElements;
+    this.providerState.stripeElements = stripeElements;
   }
 
   /** @param {import('../../../types').Cart} cart */

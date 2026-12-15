@@ -1,5 +1,6 @@
 import { createHash, webcrypto } from 'node:crypto';
 import swell from './api';
+import { createClient } from './storefront';
 
 const origin = 'https://store.swell.store';
 const summary = (n) => ({ id: 'cart', item_quantity: n });
@@ -87,6 +88,32 @@ it.each([null, summary(0), summary(2)])(
     expect(c.cart.getSummary()).toBeUndefined();
   },
 );
+
+it('hydrates a fixed client and retires its snapshot and subscription on disposal', async () => {
+  const c = createClient(
+    { storeId: 'store', publicKey: 'pk', headers: opt.headers },
+    {
+      transport: {
+        type: 'swell-js-5',
+        getCookie: opt.getCookie,
+        setCookie: opt.setCookie,
+      },
+      initialCart: seed(summary(2)),
+      attribution: 'off',
+    },
+  );
+  const snapshots = [];
+  await new Promise((resolve) =>
+    c.cart.subscribe(() => {
+      snapshots.push(c.cart.getSummary());
+      resolve();
+    }),
+  );
+  c.dispose();
+  c.dispose();
+  expect(snapshots).toEqual([summary(2), undefined]);
+  expect(fetch).not.toHaveBeenCalled();
+});
 
 it('updates other views once, keeps a stable snapshot and isolates a failing subscriber', async () => {
   const c = await hydrated(seed(summary(2)));

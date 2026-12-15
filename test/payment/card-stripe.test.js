@@ -187,9 +187,6 @@ describePayment(
 
     beforeEach(() => {
       StripeCardPayment = require('../../src/payment/card/stripe').default;
-      StripeCardPayment.stripe = null;
-      StripeCardPayment.stripeElement = null;
-      StripeCardPayment.stripeElements = null;
     });
 
     describe('#createElements', () => {
@@ -226,7 +223,7 @@ describePayment(
         expect(element.on).toHaveBeenCalledWith('change', onChange);
         expect(element.mount).toHaveBeenCalledWith('#payment-element');
         expect(payment.stripeElements).toBe(elements);
-        expect(payment.stripeElement).toBeNull();
+        expect(payment.stripeElement).toBeUndefined();
       });
 
       it('should use setup mode and the caller options when the amount is not chargeable', async () => {

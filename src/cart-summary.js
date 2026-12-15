@@ -1,14 +1,18 @@
 import { getCookie } from './cookie';
+import browserState from './browser-state';
 
 // One listener per browser window. Only active subscribers retain a client.
 // A client without subscribers checks the revision on its next access.
-const pages = new WeakMap();
-const windowWrites = new WeakMap();
+const PAGE = Symbol.for('swell-js.cart.page.v1');
+const WRITES = Symbol.for('swell-js.cart.writes.v1');
 const SIGNAL = 'swell:cart-change:';
 
 function pageChanges() {
   if (typeof window === 'undefined' || !window.addEventListener) return;
-  if (pages.has(window)) return pages.get(window);
+  return browserState(window, PAGE, createPage);
+}
+
+function createPage() {
   const page = {
     revision: 0,
     stores: new Map(),
@@ -29,7 +33,6 @@ function pageChanges() {
   window.addEventListener('storage', ({ key }) => {
     if (!key || key.startsWith(SIGNAL)) change(key);
   });
-  pages.set(window, page);
   return page;
 }
 
@@ -64,6 +67,7 @@ function changed() {
 export default function cartSummary(options) {
   const listeners = new Set();
   let active = false;
+  let disposed = false;
   let strictProviderReads = false;
   let clientVersion = 0;
   let generation = 0;
@@ -88,8 +92,7 @@ export default function cartSummary(options) {
 
   function writeCounts() {
     if (typeof window === 'undefined') return localWrites;
-    if (!windowWrites.has(window)) windowWrites.set(window, new Map());
-    return windowWrites.get(window);
+    return browserState(window, WRITES, () => new Map());
   }
 
   function trackSessionWrite() {
@@ -333,10 +336,12 @@ export default function cartSummary(options) {
   }
 
   function startObserving() {
-    if (!active && options.getCookie) init({ initialCart: undefined }, true);
+    if (!disposed && !active && options.getCookie)
+      init({ initialCart: undefined }, true);
   }
 
   function subscribe(listener) {
+    options.signal?.throwIfAborted();
     startObserving();
     listeners.add(listener);
     page?.listeners?.add(check);
@@ -527,6 +532,15 @@ export default function cartSummary(options) {
   return {
     init,
     check,
+    dispose() {
+      disposed = true;
+      active = false;
+      clientVersion++;
+      page?.listeners.delete(check);
+      page = undefined;
+      invalidate();
+      listeners.clear();
+    },
     currentSession,
     trackSessionWrite,
     // A provider request can issue a session even if its body or reply is lost.

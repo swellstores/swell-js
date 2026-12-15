@@ -20,11 +20,12 @@ export default class BraintreePaypalPayment extends Payment {
   }
 
   get paypal() {
-    if (!window.paypal) {
+    const sdk = window[this.paypalNamespace || 'paypal'];
+    if (!sdk) {
       throw new LibraryNotLoadedError('PayPal');
     }
 
-    return window.paypal;
+    return sdk;
   }
 
   get braintree() {

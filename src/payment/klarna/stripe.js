@@ -32,24 +32,24 @@ export default class StripeKlarnaPayment extends Payment {
 
   /** @returns {Stripe} */
   get stripe() {
-    if (!StripeKlarnaPayment.stripe) {
+    if (!this.providerState.stripe) {
       if (window.Stripe) {
         this.stripe = window.Stripe(this.method.publishable_key, {
           apiVersion: STRIPE_API_VERSION,
         });
       }
 
-      if (!StripeKlarnaPayment.stripe) {
+      if (!this.providerState.stripe) {
         throw new LibraryNotLoadedError('Stripe');
       }
     }
 
-    return StripeKlarnaPayment.stripe;
+    return this.providerState.stripe;
   }
 
   /** @param {Stripe} stripe */
   set stripe(stripe) {
-    StripeKlarnaPayment.stripe = stripe;
+    this.providerState.stripe = stripe;
   }
 
   async tokenize() {

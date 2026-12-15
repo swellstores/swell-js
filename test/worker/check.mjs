@@ -45,10 +45,11 @@ try {
 
   assert.equal(response.status, 200, body);
 
-  const { products, warnings, timeout } = JSON.parse(body);
+  const { products, warnings, timeout, isolated } = JSON.parse(body);
 
   assert.deepEqual(products.results, [{ id: 'product' }]);
-  assert.equal(requests.length, 2);
+  assert.deepEqual(isolated, products);
+  assert.equal(requests.length, 3);
   assert.equal(
     requests[0].url,
     'https://test.swell.store/api/products?limit=1',
@@ -60,10 +61,10 @@ try {
   // The token from the API replaces the session passed to create()
   assert.deepEqual(
     requests.map((request) => request.headers.get('X-Session')),
-    ['session-1', 'session-2'],
+    ['session-1', 'session-2', 'worker-session'],
   );
   // The default setCookie can't keep the token outside a browser
-  assert.equal(warnings.length, 1);
+  assert.equal(warnings.length, 2);
   assert.deepEqual(timeout, {
     message: 'Request timed out after 0.05 seconds',
     code: 'timeout',

@@ -50,7 +50,7 @@ export default class BraintreeGooglePayment extends Payment {
 
   /** @returns {google.payments.api.PaymentsClient} */
   get googleClient() {
-    if (!BraintreeGooglePayment.googleClient) {
+    if (!this.providerState.googleClient) {
       if (this.google) {
         this.googleClient = new this.google.payments.api.PaymentsClient({
           environment: isLiveMode(this.method.mode) ? 'PRODUCTION' : 'TEST',
@@ -60,16 +60,16 @@ export default class BraintreeGooglePayment extends Payment {
         });
       }
 
-      if (!BraintreeGooglePayment.googleClient) {
+      if (!this.providerState.googleClient) {
         throw new LibraryNotLoadedError('Google client');
       }
     }
 
-    return BraintreeGooglePayment.googleClient;
+    return this.providerState.googleClient;
   }
 
   set googleClient(googleClient) {
-    BraintreeGooglePayment.googleClient = googleClient;
+    this.providerState.googleClient = googleClient;
   }
 
   /** @param {Cart} cart */

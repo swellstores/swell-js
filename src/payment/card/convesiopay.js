@@ -55,7 +55,7 @@ export default class ConvesioCardPayment extends Payment {
       origin: window.location.origin,
       storePaymentMethod: true,
       browserInfo: getBrowserInfo(),
-      shopperIp: await getShopperIp(),
+      shopperIp: (this.providerState.ip ||= await getShopperIp()),
       number: cardNumber,
       expiryDate: {
         expiryMonth: String(cardExpiry.month).padStart(2, '0'),
@@ -116,14 +116,7 @@ function createConvesioCardPaymentToken(settings, data) {
   });
 }
 
-let cachedIp = null;
-
 function getShopperIp() {
-  // Return cached IP if available
-  if (cachedIp) {
-    return cachedIp;
-  }
-
   // Fetch IP from ipify (free, no API key required)
   return fetch('https://api.ipify.org?format=json', {
     method: 'GET',
@@ -137,12 +130,9 @@ function getShopperIp() {
       return response.json();
     })
     .then(
-      (data) => {
-        cachedIp = data.ip;
-        return cachedIp;
-      },
+      (data) => data.ip,
       (err) => {
-        console.err(err);
+        console.error(err);
         return null;
       },
     );

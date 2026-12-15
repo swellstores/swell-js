@@ -22,7 +22,7 @@ export function requireCartResult(cart, { requireId = true } = {}) {
 function methods(api, options, observation) {
   function changeState(cart, request) {
     return cart.requestStateSync(async (scope) => {
-      const result = await request();
+      const result = await request(scope);
       if (
         !result?.errors &&
         (scope === undefined || scope === observation.check())
@@ -30,6 +30,23 @@ function methods(api, options, observation) {
         cart.state = result;
       return result;
     });
+  }
+
+  function takeReadQuery(cart) {
+    if (!cart.cacheClear) return;
+    cart.cacheClear = false;
+    return { $cache: false };
+  }
+
+  function readNative(query) {
+    if (!query && observation?.readProvenAbsent()) return null;
+    return api.request('get', '/cart', query);
+  }
+
+  function updateData(cart, data) {
+    return data.items?.map
+      ? { ...data, items: data.items.map(cart.getItemData) }
+      : data;
   }
 
   return {
@@ -87,15 +104,8 @@ function methods(api, options, observation) {
 
     get() {
       if (options.getCart) return options.getCart();
-      let data;
-      if (this.cacheClear) {
-        this.cacheClear = false;
-        data = { $cache: false };
-      }
-      return changeState(this, () => {
-        if (!data && observation?.readProvenAbsent()) return null;
-        return api.request('get', '/cart', data);
-      });
+      const query = takeReadQuery(this);
+      return changeState(this, () => readNative(query));
     },
 
     clearCache() {
@@ -150,14 +160,24 @@ function methods(api, options, observation) {
 
     update(input) {
       if (options.updateCart) return options.updateCart(input);
-      let data = input;
-      if (data.items && data.items.map) {
-        data = {
-          ...data,
-          items: data.items.map(this.getItemData),
-        };
+      return this.requestStateChange('put', '/cart', updateData(this, input));
+    },
+
+    // Checkout needs the current guest/account before setting billing data.
+    // The native read and its dependent write occupy one queue position.
+    async updateAfterRead(prepare) {
+      if (options.getCart || options.updateCart) {
+        const scope = options.signal ? observation.check() : undefined;
+        const current = await this.get();
+        if (scope !== undefined) observation.assertScope(scope);
+        return this.update(prepare(current));
       }
-      return this.requestStateChange('put', '/cart', data);
+      const query = takeReadQuery(this);
+      return changeState(this, async (scope) => {
+        const current = await readNative(query);
+        if (scope !== undefined) observation.assertScope(scope);
+        return api.request('put', '/cart', updateData(this, prepare(current)));
+      });
     },
 
     applyCoupon(code) {

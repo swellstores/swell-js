@@ -1,4 +1,3 @@
-import cartApi from '../../cart';
 import { isObject, isFunction, loadScript } from '../../utils';
 
 export default class AppComponent {
@@ -64,7 +63,7 @@ export default class AppComponent {
   }
 
   async updateCart(data) {
-    const cart = await cartApi(this.api, this.options).update(data);
+    const cart = await this.api.cart.update(data);
 
     this.setProps({ cart });
   }
