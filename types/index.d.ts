@@ -107,7 +107,25 @@ export interface IncludeQuery {
   };
 }
 
+export interface CartSummary {
+  readonly id: string;
+  readonly item_quantity: number;
+}
+
+/** From getStorefrontCartSeed on the request serving this document. */
+export interface StorefrontCartSeed {
+  readonly cart: CartSummary | null;
+  readonly nonce: string;
+  readonly binding: string;
+  readonly apiUrl: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+}
+
 export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
+  /** Hydrate a fresh client from this page's verified seed. Pass undefined to start unknown.
+   * Validation runs asynchronously. A different shopper or destination requires a fresh cart read. */
+  initialCart?: StorefrontCartSeed | undefined;
   currency?: string;
   key?: string;
   locale?: string;
@@ -160,7 +178,7 @@ export interface InitOptionsCamel extends InitOptions<'camel'> {
 /** Serializable initialization options; applications expose only public values. */
 export type PublicConfig<C extends 'snake' | 'camel' = 'snake'> = Omit<
   InitOptions<C>,
-  'setCookie' | 'getCookie' | 'getCart' | 'updateCart'
+  'setCookie' | 'getCookie' | 'getCart' | 'updateCart' | 'initialCart'
 > & {
   storeId: string;
   publicKey: string;
@@ -325,6 +343,10 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
   };
 
   cart: {
+    /** Stable snapshot of unit count. Undefined is unknown, null is observed absence. */
+    getSummary(): CartSummary | null | undefined;
+    /** Fires on snapshot changes. The returned function unsubscribes. */
+    subscribe(listener: () => void): () => void;
     get(): Promise<CartCase[C] | null>;
     update(input: object): Promise<CartCase[C] | null>;
     recover(input: string): Promise<CartCase[C]>;

@@ -20,7 +20,7 @@ function methods(api, opt) {
      * This simplifies restoring the session from another system
      */
     setCookie(value) {
-      opt.setCookie('swell-session', value);
+      api.setCookie('swell-session', value);
     },
   };
 }

@@ -2,6 +2,7 @@ import card from './card';
 import { getCookie, setCookie } from './cookie';
 import cache from './cache';
 import cart from './cart';
+import cartSummary from './cart-summary';
 import account from './account';
 import App from './app';
 import products from './products';
@@ -51,6 +52,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
   };
 
   const api = {};
+  const observation = cartSummary(options);
   const attribution = consent(api, options);
   let sessionWarned = false;
 
@@ -91,6 +93,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       options.getCaptchaToken = opt.getCaptchaToken;
       options.attribution = opt.attribution;
 
+      observation.init(opt);
       attribution.init();
     },
 
@@ -119,7 +122,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
 
     card: card(options),
 
-    cart: cart(api, options),
+    cart: cart(api, options, observation),
 
     account: account(api, options),
 
@@ -158,17 +161,82 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
     },
 
     setCookie(name, value, cookieOptions) {
-      return (options.setCookie || setCookie)(name, value, cookieOptions);
+      const result = (options.setCookie || setCookie)(
+        name,
+        value,
+        cookieOptions,
+      );
+      if (
+        observation.active &&
+        (name === 'swell-session' || name === 'swell-data')
+      )
+        observation.check();
+      return result;
     },
   });
 
-  async function request(
+  async function request(method, url, id, data, opt) {
+    if (!observation.active) return sendRequest(method, url, id, data, opt);
+    const verb = method.toLowerCase();
+    if (
+      verb === 'post' &&
+      ['/account', '/account/logout', '/account/login'].includes(url)
+    ) {
+      const finish = observation.beginIdentity();
+      try {
+        return await sendRequest(method, url, id, data, opt);
+      } finally {
+        finish();
+      }
+    }
+    const cartRead = verb === 'get' && url === '/cart';
+    const cartWrite =
+      (verb !== 'get' && (url === '/cart' || url.startsWith('/cart/'))) ||
+      (verb === 'get' && url === '/cart/shipment-rating');
+    if (!cartRead && !cartWrite) return sendRequest(method, url, id, data, opt);
+    // Per-call routes and credentials belong to another transport. Never
+    // adopt their replies or send a write under this client's observation.
+    if (
+      opt &&
+      (['url', 'key', 'session', 'getCookie', 'setCookie'].some(
+        (field) => opt[field] !== undefined && opt[field] !== options[field],
+      ) ||
+        ['fullUrl', 'base', 'path', 'credentials'].some(
+          (field) => field in opt,
+        ) ||
+        Object.keys(opt.headers || {}).some((name) =>
+          /^(swell-|x-session$|cookie$|authorization$)/i.test(name),
+        ))
+    ) {
+      if (cartWrite)
+        throw new Error('Use a separate cart client for another request scope');
+      return sendRequest(method, url, id, data, opt, undefined, true);
+    }
+    const kind = cartRead
+      ? 'read'
+      : url === '/cart/order'
+        ? 'order'
+        : url.startsWith('/cart/recover/')
+          ? 'recover'
+          : 'write';
+    return observation.observe(kind, (expected) =>
+      sendRequest(method, url, id, data, opt, {
+        ...(expected && { 'Swell-Cart-If-Match': expected }),
+      }),
+    );
+  }
+
+  async function sendRequest(
     method,
     url,
     id = undefined,
     data = undefined,
     opt = undefined,
+    cartHeaders,
+    isolated = false,
   ) {
+    const observed = observation.active;
+    const scope = observation.check();
     const allOptions = {
       ...options,
       ...opt,
@@ -214,6 +282,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
 
     const reqHeaders = {
       ...(allOptions.headers || undefined),
+      ...cartHeaders,
       Accept: 'application/json',
       'Content-Type': 'application/json',
       Authorization: `Basic ${utils.base64Encode(String(allOptions.key))}`,
@@ -277,7 +346,21 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
 
       const responseSession = response.headers.get('X-Session');
 
-      if (typeof responseSession === 'string' && session !== responseSession) {
+      const sameSource =
+        (!observed && !observation.active) ||
+        (scope === observation.check() &&
+          allOptions.getCookie === options.getCookie &&
+          allOptions.setCookie === options.setCookie &&
+          allOptions.key === options.key &&
+          allOptions.url === options.url &&
+          session === (options.session || options.getCookie('swell-session')));
+      if (
+        !isolated &&
+        sameSource &&
+        (!observed || response.status !== 409) &&
+        typeof responseSession === 'string' &&
+        session !== responseSession
+      ) {
         // The session from init() is sent instead of the cookie: follow it
         // unless the request sent another one or init() replaced it since
         if (options.session && options.session === session) {
@@ -285,6 +368,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
         }
 
         allOptions.setCookie('swell-session', responseSession);
+        if (observed) observation.acceptSession(cartHeaders !== undefined);
 
         if (
           !sessionWarned &&
@@ -298,16 +382,19 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
         }
       }
 
-      // Response could be text, json, or empty
+      // A failed full-cart read cannot confirm absence. Writes keep their
+      // original return value; the observer drops an unusable reply.
+      const requireCartBody =
+        cartHeaders && reqMethod === 'get' && url === '/cart' && response.ok;
       try {
         result = await response.text();
         try {
           result = JSON.parse(result);
-        } catch (err) {
-          // noop
+        } catch {
+          if (requireCartBody) throw new Error('Invalid cart response');
         }
-      } catch (err) {
-        // noop
+      } catch (error) {
+        if (requireCartBody) throw error;
       }
     } finally {
       clearTimeout(timer);

@@ -1,8 +1,10 @@
 import { cloneDeep } from './utils';
 import { cleanProductOptions } from './products';
 
-function methods(api, options) {
+function methods(api, options, observation) {
   return {
+    getSummary: () => observation?.getSummary(),
+    subscribe: (listener) => observation.subscribe(listener),
     state: null,
     order: null,
     settings: null,
@@ -11,14 +13,17 @@ function methods(api, options) {
     cacheClear: false,
 
     async requestStateChange(method, url, id, data) {
+      const scope = observation?.active ? observation.check() : undefined;
       return this.requestStateSync(async () => {
+        if (scope !== undefined) observation.assertScope(scope);
         const result = await api.request(method, url, id, data);
 
         if (result && result.errors) {
           return result;
         }
 
-        this.state = result;
+        if (scope === undefined || scope === observation.check())
+          this.state = result;
         return result;
       });
     },
@@ -59,7 +64,9 @@ function methods(api, options) {
 
     get() {
       if (options.getCart) {
-        return options.getCart();
+        return observation?.active
+          ? observation.observe('read', () => options.getCart())
+          : options.getCart();
       }
       let data;
       if (this.cacheClear) {
@@ -128,7 +135,9 @@ function methods(api, options) {
         };
       }
       if (options.updateCart) {
-        return options.updateCart(input);
+        return observation?.active
+          ? observation.observe('write', () => options.updateCart(input))
+          : options.updateCart(input);
       }
       return this.requestStateChange('put', '/cart', data);
     },
@@ -150,21 +159,29 @@ function methods(api, options) {
     },
 
     async getShippingRates() {
-      await this.requestStateChange('get', '/cart/shipment-rating');
-      return this.state[
+      const result = await this.requestStateChange(
+        'get',
+        '/cart/shipment-rating',
+      );
+      const current = observation?.active ? result : this.state;
+      return current[
         options.useCamelCase ? 'shipmentRating' : 'shipment_rating'
       ];
     },
 
     // input: { captcha_token } when the store requires a CAPTCHA to submit orders
     async submitOrder(input = undefined) {
+      const scope = observation?.active ? observation.check() : undefined;
       const result = await this.requestStateChange(
         'post',
         '/cart/order',
         undefined,
         input,
       );
-      if (result.errors) {
+      if (
+        result.errors ||
+        (scope !== undefined && scope !== observation.check())
+      ) {
         return result;
       }
       this.state = null;
