@@ -1,7 +1,7 @@
 import card from './card';
 import { getCookie, setCookie } from './cookie';
 import cache from './cache';
-import cart from './cart';
+import cart, { requireCartResult } from './cart';
 import cartSummary from './cart-summary';
 import account from './account';
 import App from './app';
@@ -176,6 +176,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
   });
 
   async function request(method, url, id, data, opt) {
+    observation.discardAbsenceProof();
     const verb = method.toLowerCase();
     const hasId = data !== undefined || typeof id === 'string';
     const route = utils.trimBoth(
@@ -185,16 +186,6 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
     const requestUrl =
       opt?.fullUrl ||
       `${opt?.url ?? options.url}${opt?.base || ''}${opt?.path || '/api'}/${route}`;
-    const send = (cartHeaders, isolated, sessionAction) =>
-      sendRequest(
-        verb,
-        requestUrl,
-        body,
-        opt,
-        cartHeaders,
-        isolated,
-        sessionAction,
-      );
     // Resolve the URL fetch will dispatch. App function names can be "cart".
     const prefix = new URL(options.url + '/api/', 'http://localhost').pathname;
     const pathname = new URL(requestUrl, 'http://localhost').pathname;
@@ -205,6 +196,13 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       verb === 'post' &&
       ['account', 'account/logout', 'account/login'].includes(path);
     const cartRead = verb === 'get' && path === 'cart';
+    const send = (cartHeaders, isolated, sessionAction) =>
+      sendRequest(verb, requestUrl, body, opt, {
+        cartRead,
+        cartHeaders,
+        isolated,
+        sessionAction,
+      });
     const cartWrite =
       (verb !== 'get' && (path === 'cart' || path.startsWith('cart/'))) ||
       (verb === 'get' && path === 'cart/shipment-rating');
@@ -246,11 +244,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       }
     }
     if (verb === 'put' && path === 'session') {
-      const scope = observation.check();
-      return api.cart.requestStateSync(() => {
-        observation.assertScope(scope);
-        return send();
-      });
+      return api.cart.requestStateSync(() => send());
     }
     if (!cartRead && !cartWrite) {
       // GET/PUT account can reconcile login with the stored cart.
@@ -275,9 +269,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
     reqUrl,
     body,
     opt,
-    cartHeaders,
-    isolated = false,
-    sessionAction,
+    { cartRead, cartHeaders, isolated, sessionAction },
   ) {
     const observed = observation.active;
     const scope = observation.check();
@@ -441,17 +433,18 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
 
       // A failed full-cart read cannot confirm absence. Writes keep their
       // original return value; the observer drops an unusable reply.
-      const requireCartBody =
-        cartHeaders && !cartHeaders['Swell-Cart-If-Match'] && response.ok;
+      const requireCartBody = observed && cartRead && response.ok;
       try {
         result = await response.text();
+      } catch (error) {
+        if (requireCartBody && !abortController.signal.aborted) throw error;
+      }
+      if (typeof result === 'string') {
         try {
           result = JSON.parse(result);
         } catch {
           if (requireCartBody) throw new Error('Invalid cart response');
         }
-      } catch (error) {
-        if (requireCartBody) throw error;
       }
     } finally {
       clearTimeout(timer);
@@ -476,6 +469,7 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       throw err;
     }
 
+    if (observed && cartRead) requireCartResult(result);
     return allOptions.useCamelCase ? utils.toCamel(result) : result;
   }
 

@@ -70,6 +70,7 @@ export default function cartSummary(options) {
   let key;
   let revision;
   let pendingSeed;
+  let isCartAbsent;
   // 'required' needs an explicit full read after a scope change. 'on-action'
   // allows the next user action to reconcile a refusal before it writes.
   let readBeforeWrite;
@@ -165,6 +166,7 @@ export default function cartSummary(options) {
   }
 
   function invalidate(requireRead = false) {
+    isCartAbsent = undefined;
     generation++;
     writes = 0;
     readBeforeWrite = requireRead ? 'required' : undefined;
@@ -283,13 +285,24 @@ export default function cartSummary(options) {
 
   function init(opt, enableOnly = false) {
     page?.listeners.delete(check);
-    active = Object.hasOwn(opt, 'initialCart') || listeners.size > 0;
+    const requestProof =
+      typeof window === 'undefined' && typeof opt.isCartAbsent === 'function';
+    active =
+      requestProof || Object.hasOwn(opt, 'initialCart') || listeners.size > 0;
     identityChanges = 0;
     page = active ? pageChanges() : undefined;
     key = SIGNAL + JSON.stringify([options.store, options.key, options.url]);
     revision = pageRevision();
     credential = active ? currentSession() : undefined;
     if (!enableOnly) invalidate(false);
+    if (
+      requestProof &&
+      clientVersion === 0 &&
+      credential === null &&
+      !options.getCart &&
+      !options.updateCart
+    )
+      isCartAbsent = opt.isCartAbsent;
     if (page && listeners.size) page.listeners.add(check);
     pendingSeed = undefined;
     if (active && clientVersion === 0 && opt.initialCart) {
@@ -405,6 +418,22 @@ export default function cartSummary(options) {
     check,
     currentSession,
     trackSessionWrite,
+    // A provider request can issue a session even if its body or reply is lost.
+    // Only the untouched, request-local transport may use the original proof.
+    discardAbsenceProof() {
+      isCartAbsent = undefined;
+    },
+    readProvenAbsent() {
+      if (!isCartAbsent) return false;
+      try {
+        if (isCartAbsent() !== true) return false;
+      } catch {
+        return false;
+      }
+      readBeforeWrite = undefined;
+      publish(null);
+      return true;
+    },
     observe,
     subscribe,
     get active() {

@@ -50,6 +50,12 @@ client.setCookie('swell-session', 'value', { secure: true, 'max-age': 60, expire
 // @ts-expect-error Public config cannot contain callbacks.
 const invalidConfig: PublicConfig = { ...config, getCookie: () => undefined };
 void invalidConfig;
+const serverCart = swell.create('store', 'pk_test', { isCartAbsent: () => true }).cart;
+serverCart.clearCache();
+export const refreshed: Promise<Cart | null> = serverCart.get();
+// @ts-expect-error Request-local proof stays out of serializable config.
+const leakedProof: PublicConfig = { ...config, isCartAbsent: () => true };
+void leakedProof;
 
 // Consent: answers and the result follow the client's case
 export const consent: Promise<Consent> = client.consent.set({

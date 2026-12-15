@@ -236,6 +236,32 @@ it('uses a same-origin swell-data session and invalidates a second client on a w
   expect(b.cart.getSummary()).toBeUndefined();
 });
 
+it('opens the current full browser cart after another tab adds to a hydrated empty cart', async () => {
+  const isCartAbsent = jest.fn(() => true);
+  const first = await hydrated(seed(null), { isCartAbsent });
+  const other = await hydrated(seed(null));
+  const cart = { ...summary(1), items: [{ product_id: 'p', quantity: 1 }] };
+  fetch.mockResponseOnce(JSON.stringify(cart));
+  await other.cart.addItem('p');
+  fetch.mockResponseOnce(JSON.stringify(cart));
+  await expect(first.cart.get()).resolves.toEqual(cart);
+  expect(isCartAbsent).not.toHaveBeenCalled();
+  expect(fetch.mock.calls.map(([, req]) => req.method)).toEqual([
+    'post',
+    'get',
+  ]);
+});
+
+it('reads a browser cart even when JavaScript sees no cookie or change signal', async () => {
+  const client = await hydrated(seed(null));
+  const cart = { ...summary(2), checkout_url: '/checkout/current' };
+  fetch.mockResponseOnce(JSON.stringify(cart));
+  await expect(client.cart.get()).resolves.toEqual(cart);
+  expect(fetch.mock.calls[0][1].headers['X-Session']).toBeUndefined();
+  expect(fetch.mock.calls[0][1].credentials).toBe('include');
+  expect(client.cart.getSummary()).toEqual(summary(2));
+});
+
 it('notifies a subscriber when a shopper session is explicitly replaced', async () => {
   const c = await hydrated(seed(summary(2)));
   const listener = jest.fn();

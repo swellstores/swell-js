@@ -1,7 +1,31 @@
 import { cloneDeep } from './utils';
 import { cleanProductOptions } from './products';
 
+export function requireCartResult(cart) {
+  if (
+    cart !== null &&
+    (typeof cart?.id !== 'string' ||
+      !cart.id.trim() ||
+      cart.error ||
+      cart.errors)
+  )
+    throw new Error('Invalid cart response');
+  return cart;
+}
+
 function methods(api, options, observation) {
+  function changeState(cart, request) {
+    return cart.requestStateSync(async (scope) => {
+      const result = await request();
+      if (
+        !result?.errors &&
+        (scope === undefined || scope === observation.check())
+      )
+        cart.state = result;
+      return result;
+    });
+  }
+
   return {
     getSummary: () => observation?.getSummary(),
     subscribe: (listener) => observation.subscribe(listener),
@@ -12,20 +36,8 @@ function methods(api, options, observation) {
     pendingRequests: [],
     cacheClear: false,
 
-    async requestStateChange(method, url, id, data) {
-      const scope = observation?.active ? observation.check() : undefined;
-      return this.requestStateSync(async () => {
-        if (scope !== undefined) observation.assertScope(scope);
-        const result = await api.request(method, url, id, data);
-
-        if (result && result.errors) {
-          return result;
-        }
-
-        if (scope === undefined || scope === observation.check())
-          this.state = result;
-        return result;
-      });
+    requestStateChange(method, url, id, data) {
+      return changeState(this, () => api.request(method, url, id, data));
     },
 
     nextRequest() {
@@ -45,16 +57,21 @@ function methods(api, options, observation) {
     },
 
     async requestStateSync(handler) {
+      const scope = observation?.active ? observation.check() : undefined;
+      const run = () => {
+        if (scope !== undefined) observation.assertScope(scope);
+        return handler(scope);
+      };
       if (this.requested) {
         return new Promise((resolve, reject) => {
-          this.pendingRequests.push({ handler, resolve, reject });
+          this.pendingRequests.push({ handler: run, resolve, reject });
         });
       }
 
       this.requested = true;
 
       try {
-        const result = await handler();
+        const result = await run();
 
         return result;
       } finally {
@@ -65,7 +82,11 @@ function methods(api, options, observation) {
     get() {
       if (options.getCart) {
         return observation?.active
-          ? observation.observe('read', () => options.getCart())
+          ? this.requestStateSync(() =>
+              observation.observe('read', async () =>
+                requireCartResult(await options.getCart()),
+              ),
+            )
           : options.getCart();
       }
       let data;
@@ -73,7 +94,10 @@ function methods(api, options, observation) {
         this.cacheClear = false;
         data = { $cache: false };
       }
-      return this.requestStateChange('get', '/cart', undefined, data);
+      return changeState(this, () => {
+        if (!data && observation?.readProvenAbsent()) return null;
+        return api.request('get', '/cart', data);
+      });
     },
 
     clearCache() {
@@ -136,7 +160,9 @@ function methods(api, options, observation) {
       }
       if (options.updateCart) {
         return observation?.active
-          ? observation.observe('write', () => options.updateCart(input))
+          ? this.requestStateSync(() =>
+              observation.observe('write', () => options.updateCart(input)),
+            )
           : options.updateCart(input);
       }
       return this.requestStateChange('put', '/cart', data);

@@ -126,6 +126,10 @@ export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
   /** Hydrate a fresh client from this page's verified seed. Pass undefined to start unknown.
    * Validation runs asynchronously. A different shopper or destination requires a fresh cart read. */
   initialCart?: StorefrontCartSeed | undefined;
+  /** For a fresh server client bound to one read-only request. Return true only
+   * when its trusted adapter can prove this shopper has no cart access. Checked
+   * in the cart queue. Any outgoing API request retires this proof. */
+  isCartAbsent?: () => boolean;
   currency?: string;
   key?: string;
   locale?: string;
@@ -178,7 +182,12 @@ export interface InitOptionsCamel extends InitOptions<'camel'> {
 /** Serializable initialization options; applications expose only public values. */
 export type PublicConfig<C extends 'snake' | 'camel' = 'snake'> = Omit<
   InitOptions<C>,
-  'setCookie' | 'getCookie' | 'getCart' | 'updateCart' | 'initialCart'
+  | 'setCookie'
+  | 'getCookie'
+  | 'getCart'
+  | 'updateCart'
+  | 'initialCart'
+  | 'isCartAbsent'
 > & {
   storeId: string;
   publicKey: string;
@@ -347,6 +356,8 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
     getSummary(): CartSummary | null | undefined;
     /** Fires on snapshot changes. The returned function unsubscribes. */
     subscribe(listener: () => void): () => void;
+    /** Force the next built-in cart read to refresh the provider's cache. */
+    clearCache(): void;
     get(): Promise<CartCase[C] | null>;
     update(input: object): Promise<CartCase[C] | null>;
     recover(input: string): Promise<CartCase[C]>;
