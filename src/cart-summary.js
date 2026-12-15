@@ -67,6 +67,7 @@ export default function cartSummary(options) {
   let strictProviderReads = false;
   let clientVersion = 0;
   let generation = 0;
+  let shopperGeneration = 0;
   let sequence = 0;
   let snapshot;
   let expectedCart;
@@ -108,7 +109,7 @@ export default function cartSummary(options) {
   }
 
   function publishSnapshot(next) {
-    if (pendingExternalWrites) next = undefined;
+    if (pendingExternalWrites || writes > 1) next = undefined;
     if (
       snapshot === next ||
       (snapshot &&
@@ -177,11 +178,15 @@ export default function cartSummary(options) {
     return page ? page.revision + (page.stores.get(key) || 0) : 0;
   }
 
-  function invalidate(requireRead = false) {
+  function invalidate(requireRead = false, keepPendingWrites = false) {
     isCartAbsent = undefined;
     generation++;
-    writes = 0;
-    pendingExternalWrites = 0;
+    // A peer revision retires replies, but our writes can still land in this cart.
+    if (!keepPendingWrites) {
+      shopperGeneration = generation;
+      writes = 0;
+      pendingExternalWrites = 0;
+    }
     readBeforeWrite = requireRead ? 'required' : undefined;
     publish(undefined);
   }
@@ -200,7 +205,7 @@ export default function cartSummary(options) {
         readBeforeWrite !== 'required';
       credential = token;
       revision = version;
-      invalidate(true);
+      invalidate(true, sameToken);
       if (canRefresh) {
         expectedCart = previousCart;
         readBeforeWrite =
@@ -363,8 +368,10 @@ export default function cartSummary(options) {
     }
 
     function finish(cart, failed) {
-      if (scope !== check()) return;
+      const currentScope = scope === check();
+      if (scope < shopperGeneration) return;
       const current =
+        currentScope &&
         observed &&
         !overlap &&
         stamp === externalSequence &&
@@ -406,7 +413,12 @@ export default function cartSummary(options) {
       throw error;
     }
     if (typeof result?.then === 'function') {
-      const promise = Promise.resolve(result);
+      // Observe the original request, including cancellable Promise subclasses.
+      // Assimilate a bare thenable once in case subscribing starts its work.
+      const promise =
+        result instanceof Promise || result[Symbol.toStringTag] === 'Promise'
+          ? result
+          : Promise.resolve(result);
       promise.then(
         (cart) => finish(cart, false),
         () => finish(undefined, true),
@@ -500,8 +512,13 @@ export default function cartSummary(options) {
       throw error;
     } finally {
       if (finish) finish();
-      if (write && scope === generation) {
+      if (write && scope >= shopperGeneration) {
         writes--;
+        if (scope !== generation) {
+          // A peer changed this cart while the native write was in flight.
+          externalSequence++;
+          publishSnapshot(undefined);
+        }
         signal();
       }
     }

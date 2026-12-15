@@ -236,6 +236,104 @@ it('uses a same-origin swell-data session and invalidates a second client on a w
   expect(b.cart.getSummary()).toBeUndefined();
 });
 
+it.each([
+  ['custom update', 'before'],
+  ['custom update', 'during'],
+  ['native add', 'before'],
+  ['native add', 'during'],
+])(
+  'keeps a pending %s across a peer signal when subscribed %s the write',
+  async (kind, subscribeWhen) => {
+    cookies['swell-session'] = 'same:shopper';
+    let saved = summary(1);
+    let finish;
+    const pending = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const getCart = async () => saved;
+    const a = swell.create('store', 'pk', {
+      ...opt,
+      getCart,
+      updateCart: () => pending,
+    });
+    const b = client(undefined, {
+      getCart,
+      updateCart: async () => (saved = summary(2)),
+    });
+    b.cart.subscribe(() => {});
+    if (subscribeWhen === 'before') a.cart.subscribe(() => {});
+    if (kind === 'native add')
+      fetch.mockResponseOnce(async () => JSON.stringify(await pending));
+    const write =
+      kind === 'native add' ? a.cart.addItem('p') : a.cart.update({});
+    if (subscribeWhen === 'during') a.cart.subscribe(() => {});
+
+    await b.cart.update({});
+    expect(b.cart.getSummary()).toEqual(summary(2));
+    await expect(a.cart.get()).resolves.toEqual(summary(2));
+    const during = a.cart.getSummary();
+    saved = summary(3);
+    finish(saved);
+    await expect(write).resolves.toEqual(saved);
+    expect(during).toBeUndefined();
+    expect(a.cart.getSummary()).toBeUndefined();
+    expect(b.cart.getSummary()).toBeUndefined();
+    for (const c of [a, b]) {
+      await c.cart.get();
+      expect(c.cart.getSummary()).toEqual(saved);
+    }
+  },
+);
+
+it('preserves the new shopper’s summary when an old write settles after a peer signal', async () => {
+  cookies['swell-session'] = 'old:shopper';
+  let finish;
+  const a = client(undefined, {
+    getCart: async () => summary(4),
+    updateCart: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  });
+  const b = client(undefined, { updateCart: async () => summary(4) });
+  a.cart.subscribe(() => {});
+  b.cart.subscribe(() => {});
+  const old = a.cart.update({});
+  cookies['swell-session'] = 'new:shopper';
+  await b.cart.update({});
+  await a.cart.get();
+  finish(summary(1));
+  await old;
+  expect(a.cart.getSummary()).toEqual(summary(4));
+  expect(b.cart.getSummary()).toEqual(summary(4));
+});
+
+it.each([0, 1])(
+  'discards both native counts across a peer signal when write %i finishes first',
+  async (first) => {
+    const a = await hydrated(seed(summary(1)));
+    const b = client(undefined, { updateCart: async () => summary(2) });
+    const finish = [];
+    for (let i = 0; i < 2; i++)
+      fetch.mockResponseOnce(
+        () => new Promise((resolve) => finish.push(resolve)),
+      );
+    const before = a.cart.addItem('p');
+    await b.cart.update({});
+    const after = a.put('/cart', { comments: 'updated' });
+    await tick();
+    const requests = [before, after];
+    for (const i of [first, 1 - first]) {
+      finish[i](JSON.stringify(summary(i + 3)));
+      await expect(requests[i]).resolves.toEqual(summary(i + 3));
+      expect(a.cart.getSummary()).toBeUndefined();
+    }
+    fetch.mockResponseOnce(JSON.stringify(summary(5)));
+    await a.cart.get();
+    expect(a.cart.getSummary()).toEqual(summary(5));
+  },
+);
+
 it('opens the current full browser cart after another tab adds to a hydrated empty cart', async () => {
   const isCartAbsent = jest.fn(() => true);
   const first = await hydrated(seed(null), { isCartAbsent });

@@ -280,6 +280,43 @@ it('keeps the original hook behavior when only a summary subscriber is added', a
   off();
 });
 
+it.each(['before', 'after'])(
+  'returns the cancellable request from a legacy hook %s subscription',
+  async (when) => {
+    class CartRequest extends Promise {
+      cancel() {
+        this.reject(new Error('cancelled'));
+      }
+    }
+    let request;
+    const hook = () => {
+      let rejectRequest;
+      request = new CartRequest((_, reject) => {
+        rejectRequest = reject;
+      });
+      request.reject = rejectRequest;
+      return request;
+    };
+    const c = create({ getCart: hook, updateCart: hook });
+    if (when === 'after') c.cart.subscribe(() => {});
+    for (const call of [() => c.cart.get(), () => c.cart.update({})]) {
+      const returned = call();
+      expect(returned).toBe(request);
+      returned.cancel();
+      await expect(returned).rejects.toThrow('cancelled');
+    }
+  },
+);
+
+it('executes a lazy update thenable once when observing its result', async () => {
+  const then = jest.fn((resolve) => resolve(fullCart));
+  const c = create({ updateCart: () => ({ then }) });
+  c.cart.subscribe(() => {});
+  await expect(c.cart.update({})).resolves.toBe(fullCart);
+  expect(then).toHaveBeenCalledTimes(1);
+  expect(c.cart.getSummary()?.item_quantity).toBe(2);
+});
+
 it('does not replace a confirmed provider update with an older native read', async () => {
   const old = deferred();
   const client = create({ updateCart: async () => fullCart });
