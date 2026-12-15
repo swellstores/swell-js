@@ -32,6 +32,13 @@ import * as utils from './utils';
 // The API answers 504 after 45 s: abort only a request that hangs past that
 const DEFAULT_REQUEST_TIMEOUT = 60000;
 
+function isRequestScopeHeader(name) {
+  return (
+    name.toLowerCase() !== 'swell-session-mode' &&
+    /^(swell-|x-session$|cookie$|authorization$)/i.test(name)
+  );
+}
+
 /**
  * Swell API client
  *
@@ -62,26 +69,36 @@ export default function createApi(
   const observation = cartSummary(options);
   const attribution = consent(api, options, lifetime ? request : undefined);
   let sessionWarned = false;
+  let asyncCookieWarned = false;
+
+  function checkLifetime(value) {
+    signal?.throwIfAborted();
+    return value;
+  }
 
   // The provider owns hook scheduling, including reentrant cart reads.
   function observeHook(kind, hook) {
     if (!hook) return hook;
     return function (...args) {
       if (signal?.aborted) return Promise.reject(signal.reason);
-      return observation.observeResult(kind, () => {
+      let result;
+      const observed = observation.observeResult(kind, () => {
+        signal?.throwIfAborted();
         const validate = kind === 'read' && observation.strictProviderReads;
-        const result = hook.apply(this, args);
-        if (!validate && !(signal && result?.then)) return result;
-        const checked = Promise.resolve(result).then((value) => {
-          signal?.throwIfAborted();
-          return validate
-            ? requireCartResult(value, { requireId: false })
-            : value;
-        });
-        if (typeof result?.cancel === 'function')
-          checked.cancel = result.cancel.bind(result);
-        return checked;
+        result = hook.apply(this, args);
+        if (!validate) return result;
+        return Promise.resolve(result).then((value) =>
+          requireCartResult(value, { requireId: false }),
+        );
       });
+      // A subscriber may dispose the client while the observer publishes.
+      const checked =
+        signal && observed?.then
+          ? Promise.resolve(observed).then(checkLifetime)
+          : checkLifetime(observed);
+      if (checked !== result && typeof result?.cancel === 'function')
+        checked.cancel = result.cancel.bind(result);
+      return checked;
     };
   }
 
@@ -129,9 +146,12 @@ export default function createApi(
             const result = writeCookie(...args);
             if (typeof result?.then === 'function') {
               Promise.resolve(result).catch(() => {});
-              throw new TypeError(
-                'swell-js-5 requires synchronous cookie writes',
-              );
+              const message = 'swell-js-5 requires synchronous cookie writes';
+              if (!asyncCookieWarned) {
+                asyncCookieWarned = true;
+                console.warn(message);
+              }
+              throw new TypeError(message);
             }
             return result;
           }
@@ -242,13 +262,10 @@ export default function createApi(
         throw new TypeError(`Invalid fixed-client request option: ${field}`);
     }
     for (const name of Object.keys(opt?.headers || {})) {
-      if (
-        /^(authorization$|cookie$|x-session$|x-visitor$|swell-)/i.test(name) &&
-        name.toLowerCase() !== 'swell-session-mode'
-      )
+      if (isRequestScopeHeader(name) || name.toLowerCase() === 'x-visitor')
         throw new TypeError(`Invalid fixed-client request header: ${name}`);
     }
-    return request(method, url, id, data, opt);
+    return checkLifetime(await request(method, url, id, data, opt));
   }
 
   async function request(method, url, id, data, opt) {
@@ -292,9 +309,7 @@ export default function createApi(
       ) ||
         ['fullUrl', 'base', 'credentials'].some((field) => field in opt) ||
         (path && 'path' in opt) ||
-        Object.keys(opt.headers || {}).some((name) =>
-          /^(swell-|x-session$|cookie$|authorization$)/i.test(name),
-        ));
+        Object.keys(opt.headers || {}).some(isRequestScopeHeader));
     if (!observation.active) {
       if (isolated || (!cartWrite && !identity))
         return send(undefined, isolated);

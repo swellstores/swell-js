@@ -15,6 +15,12 @@
   "module": "./dist/index.mjs",
   "browser": "./dist/swell.umd.min.js",
   "types": "./types/index.d.cts",
+  "typesVersions": {
+    "*": {
+      "storefront": ["types/storefront.d.cts"],
+      "payments": ["types/payments.d.cts"]
+    }
+  },
   "exports": {
     ".": {
       "import": {

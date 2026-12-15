@@ -20,11 +20,12 @@ const dir = mkdtempSync(join(tmpdir(), 'swell-js-types-'));
 const consumers = [
   ['nodenext', 'nodenext', 'esm.mts'],
   ['nodenext', 'nodenext', 'cjs.cts'],
-  ['nodenext', 'nodenext', 'storefront.cts'],
+  ['nodenext', 'nodenext', 'storefront.cts', ['--exactOptionalPropertyTypes']],
   ['esnext', 'bundler', 'esm.mts'],
   ['esnext', 'bundler', 'bundler.ts'],
   ['commonjs', 'node10', 'bundler.ts'],
   ['commonjs', 'node10', 'cjs.cts'],
+  ['commonjs', 'node10', 'storefront.cts', ['--exactOptionalPropertyTypes']],
   ['commonjs', 'node10', 'global.ts', ['--types', 'swell-js']],
 ];
 

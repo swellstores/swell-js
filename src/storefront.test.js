@@ -249,6 +249,113 @@ it('never sends a pending cookie read as a session token', async () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it.each(['native', 'provider'])(
+  'rejects a %s cart result when a subscriber disposes the client during publication',
+  async (source) => {
+    const fullCart = { ...cart(1), checkout_url: '/old-checkout' };
+    const getCart = source === 'provider' ? async () => fullCart : undefined;
+    const c = createClient(config, { transport: { ...transport, getCart } });
+    fetch.mockResponseOnce(JSON.stringify(fullCart));
+    c.cart.subscribe(() => c.dispose());
+    await expect(c.cart.get()).rejects.toThrow('disposed');
+    expect(c.cart.getSummary()).toBeUndefined();
+    expect(c.cart.state).toBeNull();
+  },
+);
+
+it('uses the rotated session after a lazy catalog request', async () => {
+  const jar = { 'swell-session': 'before' };
+  const c = createClient(config, {
+    transport: {
+      ...transport,
+      getCookie: (key) => jar[key],
+      setCookie: (key, value) => {
+        jar[key] = value;
+      },
+    },
+  });
+  const headers = { 'sWeLl-SeSsIoN-mOdE': 'lazy' };
+  fetch.mockResponseOnce('{}', { headers: { 'X-Session': 'after' } });
+  await c.request('get', '/products', undefined, undefined, { headers });
+  await c.get('/settings');
+  expect(fetch.mock.calls.map(([, req]) => req.headers['X-Session'])).toEqual([
+    'before',
+    'after',
+  ]);
+  for (const opt of [
+    { headers: { ...headers, 'Swell-Storefront-Id': 'other' } },
+    { headers, url: 'https://other.example' },
+  ]) {
+    await expect(
+      c.request('get', '/products', undefined, undefined, opt),
+    ).rejects.toThrow('fixed-client');
+  }
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('warns once when a cookie adapter returns a promise after the API has answered', async () => {
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const c = createClient(config, {
+    transport: {
+      ...transport,
+      setCookie: () => Promise.reject(new Error('adapter failed')),
+    },
+  });
+  fetch.mockResponseOnce(JSON.stringify(cart(1)), {
+    headers: { 'X-Session': 'rotated' },
+  });
+  await expect(c.cart.addItem('p')).resolves.toEqual(cart(1));
+  expect(warn).toHaveBeenCalledWith(
+    'swell-js-5 requires synchronous cookie writes',
+  );
+  expect(() => c.setCookie('swell-session', 'next')).toThrow('synchronous');
+  expect(warn).toHaveBeenCalledTimes(1);
+});
+
+it('stops ConvesioPay before tokenization when the client is disposed during IP lookup', async () => {
+  const original = global.window;
+  global.window = {
+    location: new URL('https://store.swell.store'),
+    document: { cookie: '' },
+  };
+  try {
+    const c = withPayments(
+      createClient(config, { transport, attribution: 'off' }),
+    );
+    const reached = deferred();
+    const release = deferred();
+    fetch.mockResponseOnce(
+      JSON.stringify({
+        card: { gateway: 'convesiopay', mode: 'test', public_key: 'pk' },
+      }),
+    );
+    fetch.mockResponseOnce(async () => {
+      reached.resolve();
+      await release.promise;
+      return JSON.stringify({ ip: '127.0.0.1' });
+    });
+    const onError = jest.fn();
+    const pending = c.payment.tokenize({
+      card: {
+        number: '4242424242424242',
+        exp: '01/30',
+        cvc: '000',
+        name: 'Fixture',
+        onError,
+      },
+    });
+    await reached.promise;
+    c.dispose();
+    release.resolve();
+    await pending;
+    expect(onError.mock.calls[0][0].message).toContain('disposed');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1][0]).toContain('api.ipify.org');
+  } finally {
+    global.window = original;
+  }
+});
+
 it('isolates merchant settings and shares mounted Stripe elements only with the same client', async () => {
   const make = (name) =>
     createClient({ storeId: name, publicKey: name }, { transport });

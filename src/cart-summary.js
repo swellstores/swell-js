@@ -374,7 +374,10 @@ export default function cartSummary(options) {
 
     function finish(cart, failed) {
       const currentScope = scope === check();
-      if (scope < shopperGeneration) return;
+      if (scope < shopperGeneration) {
+        if (write && disposed) signal();
+        return;
+      }
       const current =
         currentScope &&
         observed &&
@@ -525,7 +528,7 @@ export default function cartSummary(options) {
           publishSnapshot(undefined);
         }
         signal();
-      }
+      } else if (write && disposed) signal();
     }
   }
 
@@ -537,9 +540,12 @@ export default function cartSummary(options) {
       active = false;
       clientVersion++;
       page?.listeners.delete(check);
-      page = undefined;
+      // A dispatched mutation may still land. Peers can reread between
+      // disposal and settlement, so invalidate them at both boundaries.
+      const notifyPeers = writes || pendingExternalWrites || identityChanges;
       invalidate();
       listeners.clear();
+      if (notifyPeers) signal();
     },
     currentSession,
     trackSessionWrite,
@@ -621,7 +627,7 @@ export default function cartSummary(options) {
           if (!identityChanges && credential !== undefined)
             readBeforeWrite = 'on-action';
           signal();
-        }
+        } else if (disposed) signal();
       };
     },
   };

@@ -115,6 +115,57 @@ it('hydrates a fixed client and retires its snapshot and subscription on disposa
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it.each(['native add', 'provider update', 'logout'])(
+  'invalidates a peer at disposal and when a pending %s settles',
+  async (kind) => {
+    let finish;
+    const pending = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const writer = createClient(
+      { storeId: 'store', publicKey: 'pk' },
+      {
+        transport: {
+          type: 'swell-js-5',
+          getCookie: opt.getCookie,
+          setCookie: opt.setCookie,
+          updateCart: () => pending,
+        },
+        attribution: 'off',
+      },
+    );
+    let saved = summary(1);
+    const peer = client(undefined, { getCart: async () => saved });
+    await peer.cart.get();
+    fetch.mockResponseOnce(async () => {
+      await pending;
+      return {
+        body: JSON.stringify(saved),
+        headers: { 'X-Session': 'retired' },
+      };
+    });
+    const write =
+      kind === 'native add'
+        ? writer.cart.addItem('p')
+        : kind === 'logout'
+          ? writer.account.logout()
+          : writer.cart.update({});
+    writer.dispose();
+    expect(peer.cart.getSummary()).toBeUndefined();
+    await peer.cart.get();
+    expect(peer.cart.getSummary()).toEqual(summary(1));
+
+    saved = summary(2);
+    finish(saved);
+    await expect(write).rejects.toThrow('disposed');
+    expect(peer.cart.getSummary()).toBeUndefined();
+    await peer.cart.get();
+    expect(peer.cart.getSummary()).toEqual(saved);
+    expect(cookies['swell-session']).toBeUndefined();
+    expect(writer.cart.getSummary()).toBeUndefined();
+  },
+);
+
 it('updates other views once, keeps a stable snapshot and isolates a failing subscriber', async () => {
   const c = await hydrated(seed(summary(2)));
   const callback = jest.fn();

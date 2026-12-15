@@ -23,6 +23,7 @@ function methods(api, options, observation) {
   function changeState(cart, request) {
     return cart.requestStateSync(async (scope) => {
       const result = await request(scope);
+      options.signal?.throwIfAborted();
       if (
         !result?.errors &&
         (scope === undefined || scope === observation.check())

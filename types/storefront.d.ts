@@ -32,7 +32,7 @@ export type StorefrontOptions<C extends 'snake' | 'camel'> = Pick<
   'locale' | 'currency' | 'attribution' | 'timeout' | 'previewContent'
 > & {
   transport: StorefrontTransport<C>;
-  initialCart?: StorefrontCartSeed;
+  initialCart?: StorefrontCartSeed | undefined;
   useCamelCase?: boolean;
 };
 
