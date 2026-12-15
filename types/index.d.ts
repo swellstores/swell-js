@@ -128,7 +128,9 @@ export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
   initialCart?: StorefrontCartSeed | undefined;
   /** For a fresh server client bound to one read-only request. Return true only
    * when its trusted adapter can prove this shopper has no cart access. Checked
-   * in the cart queue. Any outgoing API request retires this proof. */
+   * in the cart queue. Any outgoing API request retires this proof.
+   * Pass an explicit request token in `session`. A raw `headers['X-Session']`
+   * makes the shopper ambiguous to the cart observer. */
   isCartAbsent?: () => boolean;
   currency?: string;
   key?: string;
@@ -151,8 +153,10 @@ export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
   ) => void;
   getCookie?: (key: string) => string | undefined;
   headers?: Record<string, string>;
+  /** Read from the adapter's cart backend. A cart without an id has an unknown summary. */
   getCart?: () => Promise<CartCase[C] | null>;
   /**
+   * The adapter owns operation ordering and may call client.cart.get().
    * When overriding `updateCart` you should throw an exception
    * if the server returns an error, instead of silently returning the error.
    * This is necessary for the correct processing of payment forms

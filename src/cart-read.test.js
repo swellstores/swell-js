@@ -9,6 +9,15 @@ const fullCart = {
 const create = (options = {}) =>
   swell.create('store', 'pk', { attribution: 'off', ...options });
 
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
 it('checks request-local proof on each read and retains the full provider result', async () => {
   const isCartAbsent = jest
     .fn()
@@ -33,6 +42,19 @@ it('always honors a custom provider', async () => {
   expect(isCartAbsent).not.toHaveBeenCalled();
   expect(getCart).toHaveBeenCalledTimes(1);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('returns a custom cart without an id and drops the previous summary', async () => {
+  const unsaved = { items: [], item_quantity: 0 };
+  const getCart = jest
+    .fn()
+    .mockResolvedValueOnce(fullCart)
+    .mockResolvedValueOnce(unsaved);
+  const client = create({ initialCart: undefined, getCart });
+  await client.cart.get();
+  expect(client.cart.getSummary()?.id).toBe(fullCart.id);
+  await expect(client.cart.get()).resolves.toBe(unsaved);
+  expect(client.cart.getSummary()).toBeUndefined();
 });
 
 it('preserves custom provider failures and rejects an unconfirmed missing cart', async () => {
@@ -147,22 +169,216 @@ it.each(['added', 'refused', 'lost'])(
   },
 );
 
-it('queues an observed custom read behind its custom update', async () => {
-  let finish;
-  const updateCart = () =>
-    new Promise((resolve) => {
-      finish = resolve;
-    });
-  const getCart = jest.fn().mockResolvedValue(fullCart);
-  const client = create({ getCart, updateCart, initialCart: undefined });
-  const update = client.cart.update({ comments: 'test' });
+it('allows a legacy update hook to call cart.get after saving', async () => {
+  const client = create({
+    async updateCart() {
+      await Promise.resolve();
+      return client.cart.get();
+    },
+  });
+  const off = client.cart.subscribe(() => {});
+  fetch.mockResponseOnce(JSON.stringify(fullCart));
+  await expect(client.cart.update({ comments: 'test' })).resolves.toEqual(
+    fullCart,
+  );
+  fetch.mockResponseOnce(JSON.stringify(fullCart));
+  await expect(client.cart.get()).resolves.toEqual(fullCart);
+  off();
+}, 1000);
+
+it('drops an early observation when a legacy write started before subscription', async () => {
+  let saved = null,
+    finish;
+  const client = create({
+    getCart: async () => saved,
+    updateCart: () =>
+      new Promise((resolve) => {
+        finish = () => {
+          saved = fullCart;
+          resolve(saved);
+        };
+      }),
+  });
+  const write = client.cart.update({});
+  const off = client.cart.subscribe(() => {});
+  await expect(client.cart.get()).resolves.toBeNull();
+  expect(client.cart.getSummary()).toBeUndefined();
+  finish();
+  await write;
+  expect(client.cart.getSummary()).toBeUndefined();
+  await expect(client.cart.get()).resolves.toEqual(fullCart);
+  expect(client.cart.getSummary()?.item_quantity).toBe(2);
+  off();
+});
+
+it.each([
+  [0, 1],
+  [1, 0],
+])(
+  'leaves concurrent custom writes unknown when %i settles before %i',
+  async (first, last) => {
+    const pending = [deferred(), deferred()];
+    const updateCart = jest.fn(({ index }) => pending[index].promise);
+    const client = create({ getCart: async () => fullCart, updateCart });
+    const off = client.cart.subscribe(() => {});
+    await client.cart.get();
+    const writes = [
+      client.cart.update({ index: 0 }),
+      client.cart.update({ index: 1 }),
+    ];
+    expect(updateCart).toHaveBeenCalledTimes(2);
+    expect(writes).toEqual(pending.map((update) => update.promise));
+    expect(client.cart.getSummary()).toBeUndefined();
+    for (const index of [first, last]) {
+      const reply = { ...fullCart, item_quantity: index };
+      pending[index].resolve(reply);
+      await expect(writes[index]).resolves.toBe(reply);
+      expect(client.cart.getSummary()).toBeUndefined();
+    }
+    await client.cart.get();
+    expect(client.cart.getSummary()?.item_quantity).toBe(2);
+    off();
+  },
+);
+
+it('preserves legacy hook errors and lets the next explicit update run', async () => {
+  const failure = new Error('reply lost');
+  const failed = deferred();
+  const updateCart = jest
+    .fn()
+    .mockReturnValueOnce(failed.promise)
+    .mockResolvedValueOnce(fullCart);
+  const client = create({ getCart: async () => fullCart, updateCart });
+  client.cart.getSummary();
+  await client.cart.get();
+  const first = client.cart.update({});
+  expect(first).toBe(failed.promise);
+  failed.reject(failure);
+  await expect(first).rejects.toBe(failure);
+  expect(client.cart.getSummary()).toBeUndefined();
+  await expect(client.cart.update({})).resolves.toBe(fullCart);
+  expect(updateCart).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the original hook behavior when only a summary subscriber is added', async () => {
+  const failure = new Error('adapter failed');
+  const getCart = jest
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(undefined);
+  const client = create({
+    getCart,
+    updateCart() {
+      throw failure;
+    },
+  });
+  await expect(client.cart.get()).resolves.toBeUndefined();
+  const off = client.cart.subscribe(() => {});
+  await expect(client.cart.get()).resolves.toBeUndefined();
+  expect(() => client.cart.update({})).toThrow(failure);
+  expect(client.cart.getSummary()).toBeUndefined();
+  off();
+});
+
+it('does not replace a confirmed provider update with an older native read', async () => {
+  const old = deferred();
+  const client = create({ updateCart: async () => fullCart });
+  client.cart.getSummary();
+  fetch.mockResponseOnce(() => old.promise);
+  const pending = client.cart.get();
+  await client.cart.update({});
+  old.resolve({ body: 'null' });
+  await expect(pending).resolves.toBeNull();
+  expect(client.cart.getSummary()?.item_quantity).toBe(2);
+});
+
+it('calls a custom read during a native write and discards its late count', async () => {
+  const old = deferred(),
+    saved = deferred();
+  const getCart = jest.fn(() => old.promise);
+  const client = create({ getCart });
+  client.cart.getSummary();
+  fetch.mockResponseOnce(() => saved.promise);
+  const write = client.cart.addItem('p');
   const read = client.cart.get();
-  expect(getCart).not.toHaveBeenCalled();
-  finish(fullCart);
-  await update;
-  await expect(read).resolves.toEqual(fullCart);
   expect(getCart).toHaveBeenCalledTimes(1);
-  expect(fetch).not.toHaveBeenCalled();
+  saved.resolve({ body: JSON.stringify(fullCart) });
+  await write;
+  old.resolve(null);
+  await expect(read).resolves.toBeNull();
+  expect(client.cart.getSummary()?.item_quantity).toBe(2);
+});
+
+it('keeps custom reads from publishing when observation begins during a native write', async () => {
+  const saved = deferred();
+  const getCart = jest
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(fullCart);
+  const client = create({ getCart });
+  fetch.mockResponseOnce(() => saved.promise);
+  const write = client.cart.addItem('p');
+  const off = client.cart.subscribe(() => {});
+  await expect(client.cart.get()).resolves.toBeNull();
+  const duringWrite = client.cart.getSummary();
+  saved.resolve({ body: JSON.stringify(fullCart) });
+  await write;
+  expect(duringWrite).toBeUndefined();
+  expect(client.cart.getSummary()).toBeUndefined();
+  await client.cart.get();
+  expect(client.cart.getSummary()?.item_quantity).toBe(2);
+  off();
+});
+
+it('lets custom updates delegate to the native API without blocking a second write', async () => {
+  const client = create({ updateCart: (input) => client.put('/cart', input) });
+  client.cart.getSummary();
+  for (const value of ['one', 'two']) {
+    fetch.mockResponseOnce(JSON.stringify({ ...fullCart, comments: value }));
+    await expect(
+      client.cart.update({ comments: value }),
+    ).resolves.toMatchObject({ comments: value });
+  }
+  expect(fetch.mock.calls.map(([, request]) => request.method)).toEqual([
+    'put',
+    'put',
+  ]);
+});
+
+it('observes a pending checkout hook when subscription starts on the main cart', async () => {
+  const saving = deferred();
+  const checkoutCart = { ...fullCart, settings: { store: {} } };
+  const getCart = jest
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(checkoutCart);
+  const client = create({ getCart, updateCart: () => saving.promise });
+  const write = client.payment.payment.updateCart({ comments: 'test' });
+  const off = client.cart.subscribe(() => {});
+  await expect(client.cart.get()).resolves.toBeNull();
+  saving.resolve(checkoutCart);
+  await write;
+  expect(client.cart.getSummary()).toBeUndefined();
+  await client.cart.get();
+  expect(client.cart.getSummary()?.item_quantity).toBe(2);
+  off();
+});
+
+it('preserves a replacement shopper’s count when an old hook settles', async () => {
+  const saving = deferred();
+  const client = create({ updateCart: () => saving.promise });
+  const off = client.cart.subscribe(() => {});
+  const write = client.cart.update({});
+  client.init('other', 'pk', {
+    attribution: 'off',
+    getCart: async () => fullCart,
+  });
+  await client.cart.get();
+  const current = client.cart.getSummary();
+  saving.resolve({ id: 'old', item_quantity: 0 });
+  await write;
+  expect(client.cart.getSummary()).toBe(current);
+  off();
 });
 
 it.each(['', ' ', '{', '"text"', 'false', '0', '[]', '{}', '{"id":" "}'])(
@@ -203,6 +419,25 @@ it('propagates a failed body read after saving its session, and accepts an expli
   expect(fetch.mock.calls[1][1].headers['X-Session']).toBe('current');
   expect(client.cart.getSummary()).toBeNull();
 });
+
+it.each([
+  { items: {} },
+  { item_quantity: '2' },
+  { itemQuantity: -1 },
+  { item_quantity: null },
+])(
+  'rejects invalid cart fields %j before replacing cart state',
+  async (fields) => {
+    const client = create({ initialCart: undefined });
+    fetch.mockResponseOnce(JSON.stringify(fullCart));
+    await client.cart.get();
+    const snapshot = client.cart.getSummary();
+    fetch.mockResponseOnce(JSON.stringify({ id: 'cart', ...fields }));
+    await expect(client.cart.get()).rejects.toThrow('Invalid cart response');
+    expect(client.cart.state).toEqual(fullCart);
+    expect(client.cart.getSummary()).toBe(snapshot);
+  },
+);
 
 it('retains the HTTP status when an error body cannot be parsed', async () => {
   const client = create({ initialCart: undefined });

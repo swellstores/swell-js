@@ -56,6 +56,23 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
   const attribution = consent(api, options);
   let sessionWarned = false;
 
+  // Checkout and app components also invoke these hooks through their own
+  // cart facades. Observe the shared hook without changing their queues.
+  function observeHook(kind, hook) {
+    if (!hook) return hook;
+    return function (...args) {
+      return observation.observeResult(kind, () => {
+        const validate = kind === 'read' && observation.strictProviderReads;
+        const result = hook.apply(this, args);
+        return validate
+          ? Promise.resolve(result).then((cart) =>
+              requireCartResult(cart, { requireId: false }),
+            )
+          : result;
+      });
+    };
+  }
+
   Object.assign(api, {
     version: '__VERSION__',
     options,
@@ -87,8 +104,8 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       options.api = api;
       options.getCookie = opt.getCookie || getCookie;
       options.setCookie = opt.setCookie || setCookie;
-      options.getCart = opt.getCart;
-      options.updateCart = opt.updateCart;
+      options.getCart = observeHook('read', opt.getCart);
+      options.updateCart = observeHook('write', opt.updateCart);
       options.headers = opt.headers || {};
       options.getCaptchaToken = opt.getCaptchaToken;
       options.attribution = opt.attribution;
@@ -225,7 +242,9 @@ function swell(initStore = undefined, initKey, initOptions = {}) {
       // Keep its session ahead of ordinary replies without enabling guards.
       const finish = observation.trackSessionWrite();
       try {
-        return await send(undefined, false, 'write');
+        return await observation.observeResult('write', () =>
+          send(undefined, false, 'write'),
+        );
       } finally {
         finish();
       }

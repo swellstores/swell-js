@@ -33,14 +33,18 @@ function pageChanges() {
   return page;
 }
 
+export function isCartQuantity(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
 function project(cart) {
   if (cart === null) return null;
   const quantity = cart?.item_quantity ?? cart?.itemQuantity;
   if (
     typeof cart?.id !== 'string' ||
     !cart.id.trim() ||
-    !Number.isSafeInteger(quantity) ||
-    quantity < 0
+    (cart.items !== undefined && !Array.isArray(cart.items)) ||
+    !isCartQuantity(quantity)
   )
     return undefined;
   return Object.freeze({ id: cart.id, item_quantity: quantity });
@@ -60,6 +64,7 @@ function changed() {
 export default function cartSummary(options) {
   const listeners = new Set();
   let active = false;
+  let strictProviderReads = false;
   let clientVersion = 0;
   let generation = 0;
   let sequence = 0;
@@ -76,6 +81,8 @@ export default function cartSummary(options) {
   let readBeforeWrite;
   let identityChanges = 0;
   let writes = 0;
+  let pendingExternalWrites = 0;
+  let externalSequence = 0;
   const localWrites = new Map();
 
   function writeCounts() {
@@ -97,6 +104,7 @@ export default function cartSummary(options) {
 
   function publish(next, expected = next === null ? 'none' : next?.id) {
     expectedCart = expected;
+    if (pendingExternalWrites) next = undefined;
     if (
       snapshot === next ||
       (snapshot &&
@@ -169,6 +177,7 @@ export default function cartSummary(options) {
     isCartAbsent = undefined;
     generation++;
     writes = 0;
+    pendingExternalWrites = 0;
     readBeforeWrite = requireRead ? 'required' : undefined;
     publish(undefined);
   }
@@ -287,6 +296,8 @@ export default function cartSummary(options) {
     page?.listeners.delete(check);
     const requestProof =
       typeof window === 'undefined' && typeof opt.isCartAbsent === 'function';
+    if (!enableOnly)
+      strictProviderReads = requestProof || Object.hasOwn(opt, 'initialCart');
     active =
       requestProof || Object.hasOwn(opt, 'initialCart') || listeners.size > 0;
     identityChanges = 0;
@@ -332,6 +343,72 @@ export default function cartSummary(options) {
     publish(undefined, expected);
   }
 
+  // Hooks and already-started legacy operations own their scheduling and
+  // errors. A subscription can observe their result without gating dispatch.
+  function observeResult(kind, work) {
+    const write = kind === 'write';
+    const scope = check();
+    if (!write && (!active || writes || pendingExternalWrites)) return work();
+    const observed = active && credential !== undefined && !identityChanges;
+    const overlap = writes > 0 || pendingExternalWrites > 0;
+    const nativeStamp = sequence;
+    const stamp = ++externalSequence;
+    if (write) {
+      pendingExternalWrites++;
+      if (overlap && active) publish(undefined, expectedCart);
+    }
+
+    function finish(cart, failed) {
+      if (scope !== check()) return;
+      const current =
+        observed &&
+        !overlap &&
+        stamp === externalSequence &&
+        nativeStamp === sequence;
+      if (write) {
+        pendingExternalWrites--;
+        externalSequence++;
+      }
+      if (!active) return;
+      let next;
+      if (current && !failed) {
+        try {
+          failed = !!(cart?.error || cart?.errors);
+          if (!failed) next = project(cart);
+        } catch {
+          // A custom cart can expose computed properties that throw.
+          failed = true;
+        }
+      }
+      if (current && !failed) {
+        publish(write && next === null ? undefined : next, expectedCart);
+      } else if (write) {
+        // A late subscription or overlapping write needs a fresh observation.
+        // A provider reply cannot establish the native transport's cart id.
+        publish(undefined, expectedCart);
+      }
+      if (write) signal();
+    }
+
+    let result;
+    try {
+      result = work();
+    } catch (error) {
+      finish(undefined, true);
+      throw error;
+    }
+    if (typeof result?.then === 'function') {
+      const promise = Promise.resolve(result);
+      promise.then(
+        (cart) => finish(cart, false),
+        () => finish(undefined, true),
+      );
+      return promise;
+    }
+    finish(result, false);
+    return result;
+  }
+
   async function observe(kind, work, readCurrent) {
     if (!active) return work();
     const scope = check();
@@ -358,7 +435,8 @@ export default function cartSummary(options) {
       throw changed();
     // A raw read during a mutation can still return its full response to
     // its caller. Only the mutation can confirm the resulting count.
-    if (!write && writes) return work();
+    if (!write && (writes || pendingExternalWrites)) return work();
+    const externalStamp = externalSequence;
     const stamp = ++sequence;
     const expected = expectedCart || '*';
     // A refused first add can create a cart. An existing id remains useful
@@ -378,7 +456,14 @@ export default function cartSummary(options) {
           const next = project(result);
           if (next !== undefined && (next !== null || !write)) {
             readBeforeWrite = undefined;
-            publish(next);
+            // The native reply still establishes its own next write condition.
+            // A provider operation in between can supersede its displayed count.
+            if (externalStamp === externalSequence) publish(next);
+            else
+              publish(
+                write ? undefined : snapshot,
+                next === null ? 'none' : next.id,
+              );
           } else if (write || (result?.id && result.id !== snapshot?.id)) {
             uncertain(false);
           }
@@ -435,6 +520,10 @@ export default function cartSummary(options) {
       return true;
     },
     observe,
+    observeResult,
+    get strictProviderReads() {
+      return strictProviderReads;
+    },
     subscribe,
     get active() {
       return active;

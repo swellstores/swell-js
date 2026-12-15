@@ -1,13 +1,19 @@
 import { cloneDeep } from './utils';
 import { cleanProductOptions } from './products';
+import { isCartQuantity } from './cart-summary';
 
-export function requireCartResult(cart) {
+export function requireCartResult(cart, { requireId = true } = {}) {
+  if (cart === null) return null;
   if (
-    cart !== null &&
-    (typeof cart?.id !== 'string' ||
-      !cart.id.trim() ||
-      cart.error ||
-      cart.errors)
+    typeof cart !== 'object' ||
+    Array.isArray(cart) ||
+    ((requireId || cart.id !== undefined) &&
+      (typeof cart.id !== 'string' || !cart.id.trim())) ||
+    (cart.items !== undefined && !Array.isArray(cart.items)) ||
+    (cart.item_quantity !== undefined && !isCartQuantity(cart.item_quantity)) ||
+    (cart.itemQuantity !== undefined && !isCartQuantity(cart.itemQuantity)) ||
+    cart.error ||
+    cart.errors
   )
     throw new Error('Invalid cart response');
   return cart;
@@ -80,15 +86,7 @@ function methods(api, options, observation) {
     },
 
     get() {
-      if (options.getCart) {
-        return observation?.active
-          ? this.requestStateSync(() =>
-              observation.observe('read', async () =>
-                requireCartResult(await options.getCart()),
-              ),
-            )
-          : options.getCart();
-      }
+      if (options.getCart) return options.getCart();
       let data;
       if (this.cacheClear) {
         this.cacheClear = false;
@@ -151,19 +149,13 @@ function methods(api, options, observation) {
     },
 
     update(input) {
+      if (options.updateCart) return options.updateCart(input);
       let data = input;
       if (data.items && data.items.map) {
         data = {
           ...data,
           items: data.items.map(this.getItemData),
         };
-      }
-      if (options.updateCart) {
-        return observation?.active
-          ? this.requestStateSync(() =>
-              observation.observe('write', () => options.updateCart(input)),
-            )
-          : options.updateCart(input);
       }
       return this.requestStateChange('put', '/cart', data);
     },
