@@ -55,6 +55,8 @@ The 5.x transport uses the existing Storefront API and browser cookie behavior. 
 
 Both imports use the same cart. Native payment reads wait for preceding native cart writes. Call `client.dispose()` before replacing a client when switching store, environment or shopper. This retires queued SDK requests, drops late results and fences the SDK's cookie writer. A write already received by the store can still complete. Custom hooks own the work they dispatch to their provider.
 
+Use `client.cart.getSummary()` to render the item count and `client.cart.subscribe(listener)` to update it. Neither call fetches the cart. A verified `initialCart` can supply the first count. A summary of `null` means there is no cart. When it is `undefined`, the count is unknown. If a write loses its response, call `await client.cart.get()` to check what the store saved before offering a retry. Repeating the write automatically can add the item twice.
+
 ## Custom cart providers
 
 `getCart` and `updateCart` use the adapter's own ordering. An `updateCart` hook can call `client.cart.get()` after saving. A read from another component may finish while the update is pending. Subscribing to the cart count preserves this behavior. When overlapping operations leave the resulting count uncertain, `cart.getSummary()` returns `undefined` until a later cart response confirms it.

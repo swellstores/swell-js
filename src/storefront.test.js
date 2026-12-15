@@ -190,6 +190,24 @@ it('keeps concurrent SSR clients and individual function calls in their own stor
   ]);
 });
 
+it('sends the CAPTCHA token but keeps a late order out of the next session', async () => {
+  const client = createClient(config, { transport, useCamelCase: true });
+  const pending = deferred();
+  fetch.mockResponseOnce(async () => pending.promise);
+  const order = client.cart.submitOrder({ captchaToken: 'token' });
+  fetch.mockResponseOnce('{}');
+  await client.account.logout();
+  pending.resolve(JSON.stringify({ id: 'order' }));
+  await order;
+
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+    captcha_token: 'token',
+  });
+  expect(client.cart.order).toBeNull();
+  expect(client.cart.state).toBeNull();
+  expect(client.cart.getSummary()).toBeUndefined();
+});
+
 it('invalidates an in-flight cart observation across account logout', async () => {
   const client = createClient(config, { transport });
   const pending = deferred();
