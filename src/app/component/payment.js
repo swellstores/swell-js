@@ -34,10 +34,17 @@ export default class AppPaymentComponent extends AppComponent {
       {
         gateway: this.#gateway,
         account_id: this.#accountId,
+        ...this.#cart,
         intent: data,
       },
       this.options,
     );
+  }
+
+  // The vault reads the payment account of the cart's market
+  get #cart() {
+    const id = this.props.cart?.id;
+    return id ? { cart_id: id } : undefined;
   }
 
   #createIntent(data) {
@@ -47,6 +54,7 @@ export default class AppPaymentComponent extends AppComponent {
       {
         gateway: this.#gateway,
         account_id: this.#accountId,
+        ...this.#cart,
         intent: data,
       },
       this.options,

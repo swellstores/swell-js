@@ -246,16 +246,22 @@ export default class PaymentController {
     return this.payment.resetAsyncPayment(id);
   }
 
+  // The vault reads the payment account of the cart (`cart_id`), as the
+  // payment classes send it
   async createIntent(data) {
-    return this._vaultRequest('post', '/intent', data);
+    return this._vaultRequest('post', '/intent', this.payment.withCartId(data));
   }
 
   async updateIntent(data) {
-    return this._vaultRequest('put', '/intent', data);
+    return this._vaultRequest('put', '/intent', this.payment.withCartId(data));
   }
 
   async authorizeGateway(data) {
-    return this._vaultRequest('post', '/authorization', data);
+    return this._vaultRequest(
+      'post',
+      '/authorization',
+      this.payment.withCartId(data),
+    );
   }
 
   async _getPaymentMethods() {
