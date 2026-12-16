@@ -166,6 +166,8 @@ export default class Payment {
       throw new Error('Cart not found');
     }
 
+    this._cartId = cart.id;
+
     return this._adjustCart(cart);
   }
 
@@ -188,6 +190,10 @@ export default class Payment {
         })
       : await cart.update(updateData);
 
+    if (updatedCart?.id) {
+      this._cartId = updatedCart.id;
+    }
+
     return this._adjustCart(updatedCart);
   }
 
@@ -207,7 +213,7 @@ export default class Payment {
    * @returns {Promise<object>}
    */
   async createIntent(data) {
-    return vaultRequest('post', '/intent', data, this.options);
+    return vaultRequest('post', '/intent', this.withCartId(data), this.options);
   }
 
   /**
@@ -217,7 +223,7 @@ export default class Payment {
    * @returns {Promise<object>}
    */
   async updateIntent(data) {
-    return vaultRequest('put', '/intent', data, this.options);
+    return vaultRequest('put', '/intent', this.withCartId(data), this.options);
   }
 
   /**
@@ -227,7 +233,32 @@ export default class Payment {
    * @returns {Promise<object>}
    */
   async authorizeGateway(data) {
-    return vaultRequest('post', '/authorization', data, this.options);
+    return vaultRequest(
+      'post',
+      '/authorization',
+      this.withCartId(data),
+      this.options,
+    );
+  }
+
+  /**
+   * Names the cart a vault request is for (`cart_id`), so a store selling
+   * through several business entities pays through the account of the cart's
+   * market. The cart this payment read last, else the session cart the
+   * storefront loaded; none when neither is known. A request that names its
+   * own cart keeps it.
+   *
+   * @param {object} data
+   * @returns {object}
+   */
+  withCartId(data) {
+    if (!data || data.cart_id) {
+      return data;
+    }
+
+    const cartId = this._cartId || get(this.api, 'cart.state.id');
+
+    return cartId ? { ...data, cart_id: cartId } : data;
   }
 
   /**
