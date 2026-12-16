@@ -1,6 +1,6 @@
 {
   "name": "swell-js",
-  "version": "5.13.1",
+  "version": "5.14.0",
   "description": "Swell JS library for client-side stores",
   "engines": {
     "node": ">=18"
@@ -17,8 +17,12 @@
   "types": "./types/index.d.cts",
   "typesVersions": {
     "*": {
-      "storefront": ["types/storefront.d.cts"],
-      "payments": ["types/payments.d.cts"]
+      "storefront": [
+        "types/storefront.d.cts"
+      ],
+      "payments": [
+        "types/payments.d.cts"
+      ]
     }
   },
   "exports": {
