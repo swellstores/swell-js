@@ -1,3 +1,4 @@
+import browserState from './browser-state';
 import { base64Encode, isServer } from './utils';
 
 const PURPOSES = ['analytics', 'marketing', 'sale_of_data'];
@@ -57,7 +58,7 @@ const ALL = { analytics: true, marketing: true };
 
 // What a document knows of each storefront, by its configuration (the
 // `cacheKey` of init). It lasts as long as the document.
-const documents = new WeakMap();
+const DOCUMENT_STATE = Symbol.for('swell-js.consent.document.v1');
 
 /**
  * The state the clients of one storefront share in a document, so that their
@@ -94,12 +95,7 @@ function newState() {
 }
 
 function documentState(key) {
-  let stores = documents.get(window.document);
-  if (!stores) {
-    stores = new Map();
-    documents.set(window.document, stores);
-  }
-
+  const stores = browserState(window.document, DOCUMENT_STATE, () => new Map());
   if (!stores.has(key)) {
     stores.set(key, newState());
   }
@@ -358,7 +354,7 @@ function readVisitorCookie(page, call) {
   );
 }
 
-function methods(api, options) {
+function methods(api, options, request = (...args) => api.request(...args)) {
   // The page of the last init()
   let current = null;
 
@@ -488,7 +484,7 @@ function methods(api, options) {
   }
 
   async function put(page, body, visitor, timeout = page.timeout) {
-    const result = await api.request(
+    const result = await request(
       'put',
       '/session/consent',
       page.headless ? { ...body, direct: true } : body,
@@ -708,6 +704,10 @@ function methods(api, options) {
   }
 
   return {
+    dispose() {
+      current = null;
+    },
+
     set(consent) {
       if (isServer()) {
         return Promise.reject(new Error('consent.set() runs in the browser'));

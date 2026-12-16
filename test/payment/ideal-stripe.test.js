@@ -35,9 +35,6 @@ describePayment('payment/ideal/stripe', (request, options, paymentMock) => {
       handleCardAction: handleCardActionMock,
       createPaymentMethod: createPaymentMethodMock,
     }));
-    StripeIDealPayment.stripe = null;
-    StripeIDealPayment.stripeElement = null;
-    StripeIDealPayment.stripeElements = null;
   });
 
   describe('payment element', () => {

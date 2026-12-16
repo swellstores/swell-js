@@ -38,6 +38,8 @@ export default [
       currency: './src/currency.js',
       locale: './src/locale.js',
       payment: './src/payment/index.js',
+      payments: './src/payments.js',
+      storefront: './src/storefront.js',
       products: './src/products.js',
       settings: './src/settings.js',
       subscriptions: './src/subscriptions.js',
@@ -58,6 +60,17 @@ export default [
       },
     ],
     plugins: [replace, resolve(), commonjs(), filesize()],
+  },
+  {
+    input: { storefront: './src/storefront.js', payments: './src/payments.js' },
+    output: {
+      dir: './dist',
+      entryFileNames: '[name].cjs',
+      chunkFileNames: '[name].[hash].cjs',
+      format: 'cjs',
+    },
+    external,
+    plugins: [replace, resolve(), commonjs()],
   },
   {
     input: './src/index.js',

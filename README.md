@@ -32,6 +32,35 @@ const client = swell.create('<store-id>', '<public-key>', {
 
 Without these handlers the client can't save the session token the API returns, so every call starts a new session with an empty cart, and the client warns once. Catalog reads need no session. Rules for render passes, caching and static pages: [Clients and sessions](https://github.com/swellstores/skills/blob/main/skills/swell-frontend-api/references/clients-sessions.md).
 
+For observed reads through the built-in Storefront API on the server, pass an explicit shopper token in the `session` option. Supplying `X-Session` through `headers` makes the credential source ambiguous to the observer and the read rejects with `cart_session_changed`. A read-only adapter can pass `isCartAbsent()` on a fresh client to confirm that the current request has no cart access.
+
+## A client for one storefront
+
+Import `createClient` from `swell-js/storefront`. Pass the public configuration from `getStorefrontConfig(verified)` in `@swell/apps-sdk`. Its fields are `storeId`, `publicKey`, optional `url` and `vaultUrl`, and the optional `Swell-Storefront-Id` header. Pass the current page's cart seed and runtime options separately.
+
+```js
+import { createClient } from 'swell-js/storefront';
+
+const client = createClient(config, {
+  transport: { type: 'swell-js-5' },
+  initialCart,
+});
+
+// Load payment providers when the shopper opens a payment form.
+const { withPayments } = await import('swell-js/payments');
+const checkout = withPayments(client);
+```
+
+The 5.x transport uses the existing Storefront API and browser cookie behavior. On the server create a client per request and supply synchronous `getCookie` and `setCookie` handlers on the transport. An explicit `session`, cart hooks, CAPTCHA callback and request-local `isCartAbsent` proof also belong on the transport. A setter must finish persistence before returning. Options such as `useCamelCase`, `locale` and `attribution` belong alongside `transport`. Per-call options can override locale, currency, case, timeout and ordinary request headers.
+
+Both imports use the same cart. Native payment reads wait for preceding native cart writes. Call `client.dispose()` before replacing a client when switching store, environment or shopper. This retires queued SDK requests, drops late results and fences the SDK's cookie writer. A write already received by the store can still complete. Custom hooks own the work they dispatch to their provider.
+
+Use `client.cart.getSummary()` to render the item count and `client.cart.subscribe(listener)` to update it. Neither call fetches the cart. A verified `initialCart` can supply the first count. A summary of `null` means there is no cart. When it is `undefined`, the count is unknown. If a write loses its response, call `await client.cart.get()` to check what the store saved before offering a retry. Repeating the write automatically can add the item twice.
+
+## Custom cart providers
+
+`getCart` and `updateCart` use the adapter's own ordering. An `updateCart` hook can call `client.cart.get()` after saving. A read from another component may finish while the update is pending. Subscribing to the cart count preserves this behavior. When overlapping operations leave the resulting count uncertain, `cart.getSummary()` returns `undefined` until a later cart response confirms it.
+
 ## Checkout payments
 
 Besides `createElements`, `tokenize` and `handleRedirect` (see the documentation), `swell.payment` offers helpers a checkout page needs:

@@ -62,44 +62,44 @@ export default class StripeCardPayment extends Payment {
 
   /** @returns {Stripe} */
   get stripe() {
-    if (!StripeCardPayment.stripe) {
+    if (!this.providerState.stripe) {
       if (window.Stripe) {
         this.stripe = window.Stripe(this.method.publishable_key, {
           apiVersion: STRIPE_API_VERSION,
         });
       }
 
-      if (!StripeCardPayment.stripe) {
+      if (!this.providerState.stripe) {
         throw new LibraryNotLoadedError('Stripe');
       }
     }
 
-    return StripeCardPayment.stripe;
+    return this.providerState.stripe;
   }
 
   /** @param {Stripe} stripe */
   set stripe(stripe) {
-    StripeCardPayment.stripe = stripe;
+    this.providerState.stripe = stripe;
   }
 
   /** @returns {StripeCardElement | StripeCardNumberElement} */
   get stripeElement() {
-    return StripeCardPayment.stripeElement;
+    return this.providerState.stripeElement;
   }
 
   /** @param {StripeCardElement | StripeCardNumberElement} stripeElement */
   set stripeElement(stripeElement) {
-    StripeCardPayment.stripeElement = stripeElement;
+    this.providerState.stripeElement = stripeElement;
   }
 
   /** @returns {import('@stripe/stripe-js').StripeElements} */
   get stripeElements() {
-    return StripeCardPayment.stripeElements;
+    return this.providerState.stripeElements;
   }
 
   /** @param {import('@stripe/stripe-js').StripeElements} stripeElements */
   set stripeElements(stripeElements) {
-    StripeCardPayment.stripeElements = stripeElements;
+    this.providerState.stripeElements = stripeElements;
   }
 
   /** @param {import('../../../types').Cart} cart */
@@ -280,6 +280,8 @@ export default class StripeCardPayment extends Payment {
     await this.loadScripts(this.scripts);
 
     const { store } = await this.getSettings();
+    const { signal } = this.options;
+    signal?.throwIfAborted();
     // Stripe needs the currency for the Payment Element in setup mode too
     const elementsOptions = {
       ...SETUP_ELEMENTS_OPTIONS,
@@ -294,23 +296,28 @@ export default class StripeCardPayment extends Payment {
 
     return {
       confirm: async () => {
+        signal?.throwIfAborted();
         // no cart: the billing details Stripe needs with the element's `never` stay empty
         const { paymentMethod, error } = await createPaymentMethodFromElements(
           this.stripe,
           elements,
           elementsOptions,
           { billing: {} },
+          signal,
         );
+        signal?.throwIfAborted();
 
         if (error) {
           throw stripeError(error);
         }
 
         const { client_secret } = await this.params.getSetupIntent();
+        signal?.throwIfAborted();
         const result = await this.stripe.confirmCardSetup(client_secret, {
           payment_method: paymentMethod.id,
         });
 
+        signal?.throwIfAborted();
         if (result.error) {
           throw stripeError(result.error);
         }

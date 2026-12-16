@@ -9,17 +9,13 @@ jest.mock('../utils', () => ({
 
 // Markets: the vault pays through the account of the cart's market
 describe('payment vault requests', () => {
-  const request = (cart) =>
-    jest.fn((method, url) => {
-      if (method === 'get' && url === '/cart') {
-        return Promise.resolve(cart);
-      }
-      return Promise.resolve({});
-    });
-
-  it('names the cart the payment read', async () => {
-    // A cart with its settings: no settings request
-    const api = { request: request({ id: 'cart-1', settings: {} }) };
+  it('prefers the cart the payment read over the session cart', async () => {
+    const api = {
+      cart: {
+        get: async () => ({ id: 'cart-1', settings: {} }),
+        state: { id: 'cart-2' },
+      },
+    };
     const payment = new Payment(api, {}, {}, {});
 
     await payment.getCart();

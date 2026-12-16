@@ -107,7 +107,31 @@ export interface IncludeQuery {
   };
 }
 
+export interface CartSummary {
+  readonly id: string;
+  readonly item_quantity: number;
+}
+
+/** From getStorefrontCartSeed on the request serving this document. */
+export interface StorefrontCartSeed {
+  readonly cart: CartSummary | null;
+  readonly nonce: string;
+  readonly binding: string;
+  readonly apiUrl: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+}
+
 export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
+  /** Hydrate a fresh client from this page's verified seed. Pass undefined to start unknown.
+   * Validation runs asynchronously. A different shopper or destination requires a fresh cart read. */
+  initialCart?: StorefrontCartSeed | undefined;
+  /** For a fresh server client bound to one read-only request. Return true only
+   * when its trusted adapter can prove this shopper has no cart access. Checked
+   * in the cart queue. Any outgoing API request retires this proof.
+   * Pass an explicit request token in `session`. A raw `headers['X-Session']`
+   * makes the shopper ambiguous to the cart observer. */
+  isCartAbsent?: () => boolean;
   currency?: string;
   key?: string;
   locale?: string;
@@ -129,8 +153,10 @@ export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
   ) => void;
   getCookie?: (key: string) => string | undefined;
   headers?: Record<string, string>;
+  /** Read from the adapter's cart backend. A cart without an id has an unknown summary. */
   getCart?: () => Promise<CartCase[C] | null>;
   /**
+   * The adapter owns operation ordering and may call client.cart.get().
    * When overriding `updateCart` you should throw an exception
    * if the server returns an error, instead of silently returning the error.
    * This is necessary for the correct processing of payment forms
@@ -160,7 +186,12 @@ export interface InitOptionsCamel extends InitOptions<'camel'> {
 /** Serializable initialization options; applications expose only public values. */
 export type PublicConfig<C extends 'snake' | 'camel' = 'snake'> = Omit<
   InitOptions<C>,
-  'setCookie' | 'getCookie' | 'getCart' | 'updateCart'
+  | 'setCookie'
+  | 'getCookie'
+  | 'getCart'
+  | 'updateCart'
+  | 'initialCart'
+  | 'isCartAbsent'
 > & {
   storeId: string;
   publicKey: string;
@@ -325,6 +356,12 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
   };
 
   cart: {
+    /** Stable snapshot of unit count. Undefined is unknown, null is observed absence. */
+    getSummary(): CartSummary | null | undefined;
+    /** Fires on snapshot changes. The returned function unsubscribes. */
+    subscribe(listener: () => void): () => void;
+    /** Force the next built-in cart read to refresh the provider's cache. */
+    clearCache(): void;
     get(): Promise<CartCase[C] | null>;
     update(input: object): Promise<CartCase[C] | null>;
     recover(input: string): Promise<CartCase[C]>;

@@ -4,6 +4,8 @@
 
 ### Added
 
+- `swell-js/storefront` creates a client per storefront or server request. Load `swell-js/payments` on demand to use the same cart at checkout.
+- `cart.getSummary()` and `cart.subscribe()` let a storefront show an item count from `initialCart` without fetching the full cart.
 - `cart.submitOrder()` takes an optional input, sent as the body of `POST /cart/order`. A store whose custom checkout requires a CAPTCHA for Frontend API orders needs `{ captcha_token }` (`{ captchaToken }` with `useCamelCase`), a Cloudflare Turnstile token.
 
 - `attribution: 'auto' | 'wait' | 'off'` controls automatic collection of ad attribution. The banner can submit an explicit choice in all three modes. `off` makes no attribution request and sends no `X-Visitor` header, whatever the store's setting.

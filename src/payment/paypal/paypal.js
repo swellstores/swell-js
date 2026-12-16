@@ -40,11 +40,12 @@ export default class PaypalDirectPayment extends Payment {
 
   /** @returns {PayPal} */
   get paypal() {
-    if (!window.paypal) {
+    const sdk = window[this.paypalNamespace || 'paypal'];
+    if (!sdk) {
       throw new LibraryNotLoadedError('PayPal');
     }
 
-    return window.paypal;
+    return sdk;
   }
 
   get merchantId() {

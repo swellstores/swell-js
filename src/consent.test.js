@@ -1,4 +1,5 @@
 import api from './api';
+import { createClient } from './storefront';
 
 const API = 'https://test.swell.store';
 const PAGE = 'https://shop.example.com';
@@ -265,6 +266,31 @@ describe('consent.set', () => {
     });
     serve();
   });
+
+  it.each([
+    ['on', PAGE_CONSENT, 'include'],
+    [undefined, API_CONSENT, 'omit'],
+  ])(
+    'keeps the existing consent route and credentials (page mark %s)',
+    async (mark, url, credentials) => {
+      setPage({ mark, landing: PAGE + '/products' });
+      const client = createClient(
+        { storeId: 'test', publicKey: 'pk_test' },
+        {
+          attribution: 'wait',
+          transport: {
+            type: 'swell-js-5',
+            getCookie: page.getCookie,
+            setCookie: page.setCookie,
+          },
+        },
+      );
+      await client.consent.set({ analytics: false, marketing: false });
+      expect(urls()).toEqual([`PUT ${url}`]);
+      expect(calls()[0].init.credentials).toBe(credentials);
+      client.dispose();
+    },
+  );
 
   it('should send the answers only, with the session', async () => {
     const client = create();

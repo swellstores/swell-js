@@ -30,24 +30,24 @@ export default class StripeGooglePayment extends Payment {
 
   /** @returns {Stripe} */
   get stripe() {
-    if (!StripeGooglePayment.stripe) {
+    if (!this.providerState.stripe) {
       if (window.Stripe) {
         this.stripe = window.Stripe(this.method.publishable_key, {
           apiVersion: STRIPE_API_VERSION,
         });
       }
 
-      if (!StripeGooglePayment.stripe) {
+      if (!this.providerState.stripe) {
         throw new LibraryNotLoadedError('Stripe');
       }
     }
 
-    return StripeGooglePayment.stripe;
+    return this.providerState.stripe;
   }
 
   /** @param {Stripe} stripe */
   set stripe(stripe) {
-    StripeGooglePayment.stripe = stripe;
+    this.providerState.stripe = stripe;
   }
 
   async createElements(cart) {

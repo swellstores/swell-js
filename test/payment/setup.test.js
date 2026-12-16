@@ -1,4 +1,6 @@
 import { describePayment } from './utils';
+import { createClient } from '../../src/storefront';
+import { withPayments } from '../../src/payments';
 
 import PaymentController from '../../src/payment';
 import StripeCardPayment from '../../src/payment/card/stripe';
@@ -53,8 +55,7 @@ describePayment(
     };
 
     beforeEach(() => {
-      StripeCardPayment.stripe = null;
-      StripeCardPayment.stripeElements = null;
+      options.providerStates = new Map();
       payment = new PaymentController(
         { ...request, card: { createToken } },
         options,
@@ -76,7 +77,13 @@ describePayment(
       it('should mount the Payment Element in setup mode without a cart', async () => {
         const { stripe, elements, element } = mockStripe();
         const checkoutElements = {};
-        StripeCardPayment.stripeElements = checkoutElements;
+        const mounted = new StripeCardPayment(
+          payment.api,
+          options,
+          {},
+          { card: {} },
+        );
+        mounted.stripeElements = checkoutElements;
 
         await payment.setupPaymentMethod({ card });
 
@@ -95,7 +102,7 @@ describePayment(
         expect(getSetupIntent).not.toHaveBeenCalled();
         expect(paymentMock.getCart).not.toHaveBeenCalled();
         // a checkout's tokenize on the same page keeps its own elements
-        expect(StripeCardPayment.stripeElements).toBe(checkoutElements);
+        expect(mounted.stripeElements).toBe(checkoutElements);
       });
 
       it('should pass onReady to the Payment Element', async () => {
@@ -165,6 +172,58 @@ describePayment(
         expect(paymentMock.getCart).not.toHaveBeenCalled();
         expect(paymentMock.updateCart).not.toHaveBeenCalled();
       });
+
+      it.each(['submit', 'getSetupIntent', 'confirmCardSetup'])(
+        'retires a saved card confirmation during %s',
+        async (stage) => {
+          const { stripe, elements } = mockStripe();
+          const c = withPayments(
+            createClient(
+              { storeId: 'store', publicKey: 'pk' },
+              { transport: { type: 'swell-js-5' }, attribution: 'off' },
+            ),
+          );
+          c.payment._getPaymentMethods = payment._getPaymentMethods;
+          let release;
+          let reached;
+          const ready = new Promise((resolve) => {
+            reached = resolve;
+          });
+          const wait = () => {
+            reached();
+            return new Promise((resolve) => {
+              release = resolve;
+            });
+          };
+          const intent = jest.fn(async () => ({ client_secret: 'secret' }));
+          const held = {
+            submit: elements.submit,
+            getSetupIntent: intent,
+            confirmCardSetup: stripe.confirmCardSetup,
+          };
+          held[stage].mockImplementationOnce(wait);
+          const setup = await c.payment.setupPaymentMethod({
+            card: { ...card, getSetupIntent: intent },
+          });
+          const result = setup.confirm();
+          await ready;
+          c.dispose();
+          setup.destroy();
+          release({
+            client_secret: 'secret',
+            setupIntent: { status: 'succeeded' },
+          });
+          await expect(result).rejects.toThrow('disposed');
+          await expect(setup.confirm()).rejects.toThrow('disposed');
+          expect(elements.submit).toHaveBeenCalledTimes(1);
+          expect(stripe.createPaymentMethod).toHaveBeenCalledTimes(
+            stage === 'submit' ? 0 : 1,
+          );
+          expect(stripe.confirmCardSetup).toHaveBeenCalledTimes(
+            stage === 'confirmCardSetup' ? 1 : 0,
+          );
+        },
+      );
 
       it('should reject with the field error before asking for a SetupIntent', async () => {
         const { stripe, elements } = mockStripe();

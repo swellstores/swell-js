@@ -1,6 +1,6 @@
 {
   "name": "swell-js",
-  "version": "5.13.0",
+  "version": "5.13.1",
   "description": "Swell JS library for client-side stores",
   "engines": {
     "node": ">=18"
@@ -15,6 +15,12 @@
   "module": "./dist/index.mjs",
   "browser": "./dist/swell.umd.min.js",
   "types": "./types/index.d.cts",
+  "typesVersions": {
+    "*": {
+      "storefront": ["types/storefront.d.cts"],
+      "payments": ["types/payments.d.cts"]
+    }
+  },
   "exports": {
     ".": {
       "import": {
@@ -24,6 +30,26 @@
       "require": {
         "types": "./types/index.d.cts",
         "default": "./dist/swell.cjs"
+      }
+    },
+    "./storefront": {
+      "import": {
+        "types": "./types/storefront.d.ts",
+        "default": "./dist/storefront.mjs"
+      },
+      "require": {
+        "types": "./types/storefront.d.cts",
+        "default": "./dist/storefront.cjs"
+      }
+    },
+    "./payments": {
+      "import": {
+        "types": "./types/payments.d.ts",
+        "default": "./dist/payments.mjs"
+      },
+      "require": {
+        "types": "./types/payments.d.cts",
+        "default": "./dist/payments.cjs"
       }
     }
   },

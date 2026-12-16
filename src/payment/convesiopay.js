@@ -1,7 +1,5 @@
 import { isLiveMode } from '../utils';
 
-let convesioSettings = null;
-
 export function getBaseConvesioApiUrl(mode) {
   return isLiveMode(mode)
     ? 'https://api.convesiopay.com'
@@ -9,13 +7,9 @@ export function getBaseConvesioApiUrl(mode) {
 }
 
 export async function getConvesioPaymentSettings(mode, settings, country) {
-  if (convesioSettings !== null) {
-    return convesioSettings;
-  }
-
   const baseUrl = getBaseConvesioApiUrl(mode);
 
-  convesioSettings = fetch(
+  return fetch(
     `${baseUrl}/v1/payment-methods?integration=${encodeURIComponent(settings.integration)}`,
     {
       method: 'POST',
@@ -32,10 +26,6 @@ export async function getConvesioPaymentSettings(mode, settings, country) {
       }),
     },
   ).then((res) => res.json());
-
-  convesioSettings = await convesioSettings;
-
-  return convesioSettings;
 }
 
 export function getBrowserInfo() {

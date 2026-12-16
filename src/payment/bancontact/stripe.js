@@ -31,24 +31,24 @@ export default class StripeBancontactPayment extends Payment {
 
   /** @returns {Stripe} */
   get stripe() {
-    if (!StripeBancontactPayment.stripe) {
+    if (!this.providerState.stripe) {
       if (window.Stripe) {
         this.stripe = window.Stripe(this.method.publishable_key, {
           apiVersion: STRIPE_API_VERSION,
         });
       }
 
-      if (!StripeBancontactPayment.stripe) {
+      if (!this.providerState.stripe) {
         throw new LibraryNotLoadedError('Stripe');
       }
     }
 
-    return StripeBancontactPayment.stripe;
+    return this.providerState.stripe;
   }
 
   /** @param {Stripe} stripe */
   set stripe(stripe) {
-    StripeBancontactPayment.stripe = stripe;
+    this.providerState.stripe = stripe;
   }
 
   async tokenize() {
