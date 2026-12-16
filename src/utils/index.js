@@ -176,7 +176,9 @@ export function timeoutError(timeout) {
 async function vaultRequest(method, url, data, options) {
   const { vaultUrl, timeout, key } = options;
 
+  options.signal?.throwIfAborted();
   data = await addCaptchaToken(method, url, data, options);
+  options.signal?.throwIfAborted();
 
   const requestData = {
     $jsonp: {
@@ -203,9 +205,9 @@ async function vaultRequest(method, url, data, options) {
       }
 
       throw new Error(error.message);
-    });
-
-  clearTimeout(id);
+    })
+    .finally(() => clearTimeout(id));
+  options.signal?.throwIfAborted();
 
   if (result?.$error) {
     const requestError = new Error(result.$error);

@@ -30,24 +30,24 @@ export default class StripeApplePayment extends Payment {
 
   /** @returns {Stripe} */
   get stripe() {
-    if (!StripeApplePayment.stripe) {
+    if (!this.providerState.stripe) {
       if (window.Stripe) {
         this.stripe = window.Stripe(this.method.publishable_key, {
           apiVersion: STRIPE_API_VERSION,
         });
       }
 
-      if (!StripeApplePayment.stripe) {
+      if (!this.providerState.stripe) {
         throw new LibraryNotLoadedError('Stripe');
       }
     }
 
-    return StripeApplePayment.stripe;
+    return this.providerState.stripe;
   }
 
   /** @param {Stripe} stripe */
   set stripe(stripe) {
-    StripeApplePayment.stripe = stripe;
+    this.providerState.stripe = stripe;
   }
 
   async createElements(cart) {

@@ -9,6 +9,8 @@ declare namespace swell {
   export type BaseModel = import('./index.js', { with: { 'resolution-mode': 'import' } }).BaseModel;
   export type Query = import('./index.js', { with: { 'resolution-mode': 'import' } }).Query;
   export type IncludeQuery = import('./index.js', { with: { 'resolution-mode': 'import' } }).IncludeQuery;
+  export type CartSummary = import('./index.js', { with: { 'resolution-mode': 'import' } }).CartSummary;
+  export type StorefrontCartSeed = import('./index.js', { with: { 'resolution-mode': 'import' } }).StorefrontCartSeed;
   export type InitOptions<C extends 'snake' | 'camel' = 'snake'> = import('./index.js', { with: { 'resolution-mode': 'import' } }).InitOptions<C>;
   export type InitOptionsCamel = import('./index.js', { with: { 'resolution-mode': 'import' } }).InitOptionsCamel;
   export type PublicConfig<C extends 'snake' | 'camel' = 'snake'> = import('./index.js', { with: { 'resolution-mode': 'import' } }).PublicConfig<C>;

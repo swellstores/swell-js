@@ -12,6 +12,8 @@ export default class ConvesioCardPayment extends Payment {
   async createElements() {}
 
   async tokenize() {
+    const { signal } = this.options;
+    signal?.throwIfAborted();
     const cardNumber = (
       this.params.number ||
       document.getElementById(
@@ -46,25 +48,32 @@ export default class ConvesioCardPayment extends Payment {
 
     const cardBrand = this.api.card.type(cardNumber).toLowerCase();
 
-    const payment = await createConvesioCardPaymentToken(this.method, {
-      paymentMethod: {
-        type: 'scheme',
-        brand: cardBrand,
-        last4: cardNumber.slice(-4),
+    const shopperIp = (this.providerState.ip ||= await getShopperIp(signal));
+    signal?.throwIfAborted();
+    const payment = await createConvesioCardPaymentToken(
+      this.method,
+      {
+        paymentMethod: {
+          type: 'scheme',
+          brand: cardBrand,
+          last4: cardNumber.slice(-4),
+        },
+        origin: window.location.origin,
+        storePaymentMethod: true,
+        browserInfo: getBrowserInfo(),
+        shopperIp,
+        number: cardNumber,
+        expiryDate: {
+          expiryMonth: String(cardExpiry.month).padStart(2, '0'),
+          expiryYear: String(cardExpiry.year).slice(-2),
+        },
+        cvc: cardCvc,
+        holderName: cardHolder,
       },
-      origin: window.location.origin,
-      storePaymentMethod: true,
-      browserInfo: getBrowserInfo(),
-      shopperIp: await getShopperIp(),
-      number: cardNumber,
-      expiryDate: {
-        expiryMonth: String(cardExpiry.month).padStart(2, '0'),
-        expiryYear: String(cardExpiry.year).slice(-2),
-      },
-      cvc: cardCvc,
-      holderName: cardHolder,
-    });
+      signal,
+    );
 
+    signal?.throwIfAborted();
     await this.updateCart({
       billing: {
         method: 'card',
@@ -84,6 +93,7 @@ export default class ConvesioCardPayment extends Payment {
       },
     });
 
+    signal?.throwIfAborted();
     return this.onSuccess();
   }
 }
@@ -94,11 +104,12 @@ export function getBaseConvesioVaultUrl(mode) {
     : 'https://qa-vault.convesiopay.com';
 }
 
-function createConvesioCardPaymentToken(settings, data) {
+function createConvesioCardPaymentToken(settings, data, signal) {
   const baseUrl = getBaseConvesioVaultUrl(settings.mode);
 
   return fetch(`${baseUrl}/v1/create-token`, {
     method: 'POST',
+    signal,
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
@@ -116,18 +127,12 @@ function createConvesioCardPaymentToken(settings, data) {
   });
 }
 
-let cachedIp = null;
-
-function getShopperIp() {
-  // Return cached IP if available
-  if (cachedIp) {
-    return cachedIp;
-  }
-
+function getShopperIp(signal) {
   // Fetch IP from ipify (free, no API key required)
   return fetch('https://api.ipify.org?format=json', {
     method: 'GET',
     cache: 'no-store',
+    signal,
   })
     .then((response) => {
       if (!response.ok) {
@@ -137,12 +142,10 @@ function getShopperIp() {
       return response.json();
     })
     .then(
-      (data) => {
-        cachedIp = data.ip;
-        return cachedIp;
-      },
+      (data) => data.ip,
       (err) => {
-        console.err(err);
+        signal?.throwIfAborted();
+        console.error(err);
         return null;
       },
     );

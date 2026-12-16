@@ -1,5 +1,3 @@
-import cartApi from '../cart';
-import settingsApi from '../settings';
 import {
   get,
   pick,
@@ -7,7 +5,9 @@ import {
   isFunction,
   toSnake,
   cloneDeep,
+  base64Encode,
 } from '../utils';
+import settingsApi from '../settings';
 import loadScripts from '../utils/script-loader';
 import {
   DomElementNotFoundError,
@@ -37,6 +37,11 @@ export default class Payment {
     this.options = options;
     this.params = params;
     this.method = method;
+    // The controller creates new payment objects for mounting and tokenizing.
+    // Share their handles only within this client and payment implementation.
+    const states = options.providerStates;
+    if (states && !states.has(new.target)) states.set(new.target, {});
+    this.providerState = states?.get(new.target) || {};
   }
 
   /**
@@ -127,7 +132,26 @@ export default class Payment {
    */
   async loadScripts(scripts) {
     await this._populateScriptsParams(scripts);
+    this.options.signal?.throwIfAborted();
+    if (this.options.signal) {
+      // PayPal configures its JS global for one merchant, currency and intent.
+      for (const script of scripts || []) {
+        if (!['paypal-sdk', 'braintree-paypal-sdk'].includes(script.id))
+          continue;
+        const config = encodeURIComponent(
+          JSON.stringify([script.id, script.params]),
+        );
+        this.paypalNamespace =
+          'swellPayPal' +
+          base64Encode(config)
+            .replace(/=/g, '')
+            .replace(/\+/g, '$')
+            .replace(/\//g, '_');
+        script.params.namespace = this.paypalNamespace;
+      }
+    }
     await loadScripts(scripts);
+    this.options.signal?.throwIfAborted();
   }
 
   /**
@@ -136,7 +160,7 @@ export default class Payment {
    * @returns {Promise<Cart>}
    */
   async getCart() {
-    const cart = await cartApi(this.api, this.options).get();
+    const cart = await this.api.cart.get();
 
     if (!cart) {
       throw new Error('Cart not found');
@@ -156,19 +180,15 @@ export default class Payment {
   async updateCart(data) {
     const updateData = cloneDeep(data);
 
-    // account data should only be updated when the user is a guest and no email is present
-    if (data.account) {
-      const cart = await this.getCart();
-      const shouldUpdateAccount = cart.guest && !get(cart, 'account.email');
-
-      if (!shouldUpdateAccount) {
-        delete updateData.account;
-      }
-    }
-
-    const updatedCart = await cartApi(this.api, this.options).update(
-      updateData,
-    );
+    const cart = this.api.cart;
+    const updatedCart = data.account
+      ? await cart.updateAfterRead((current) => {
+          if (!current) throw new Error('Cart not found');
+          if (!current.guest || get(current, 'account.email'))
+            delete updateData.account;
+          return updateData;
+        })
+      : await cart.update(updateData);
 
     if (updatedCart?.id) {
       this._cartId = updatedCart.id;

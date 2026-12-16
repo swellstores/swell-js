@@ -215,6 +215,7 @@ export function createPaymentElements(stripe, elementsOptions, params) {
  * @param {import('@stripe/stripe-js').StripeElements} elements
  * @param {import('@stripe/stripe-js').StripeElementsOptionsMode} elementsOptions
  * @param {Cart} cart
+ * @param {AbortSignal} [signal]
  * @returns {Promise<import('@stripe/stripe-js').PaymentMethodResult>}
  */
 export async function createPaymentMethodFromElements(
@@ -222,13 +223,16 @@ export async function createPaymentMethodFromElements(
   elements,
   elementsOptions,
   cart,
+  signal,
 ) {
   // setup mode stores the card without an intent, there is no amount to update
   if (elementsOptions.mode === 'payment') {
     await elements.update(elementsOptions);
+    signal?.throwIfAborted();
   }
 
   const { error } = await elements.submit();
+  signal?.throwIfAborted();
 
   if (error) {
     return { error };

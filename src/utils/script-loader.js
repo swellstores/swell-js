@@ -35,7 +35,7 @@ async function loadStripe() {
 }
 
 async function loadPaypal(params) {
-  if (!window.paypal) {
+  if (!window[params.namespace || 'paypal']) {
     const { vault, currency, client_id, merchant_id } = params;
 
     const paypalParams = {
@@ -60,15 +60,16 @@ async function loadPaypal(params) {
     const urlSearchParams = new URLSearchParams(paypalParams).toString();
 
     await loadScript(
-      'paypal-sdk',
+      params.namespace || 'paypal-sdk',
       `https://www.paypal.com/sdk/js?${urlSearchParams}`,
       {
         'data-partner-attribution-id': 'SwellCommerce_SP',
+        ...(params.namespace && { 'data-namespace': params.namespace }),
       },
     );
   }
 
-  if (!window.paypal) {
+  if (!window[params.namespace || 'paypal']) {
     console.error('Warning: PayPal was not loaded');
   }
 }
@@ -110,7 +111,7 @@ async function loadBraintree() {
 }
 
 async function loadBraintreePaypal(params) {
-  if (!window.paypal) {
+  if (!window[params.namespace || 'paypal']) {
     const { currency, client_id, merchant_id } = params;
     const paypalParams = {
       currency,
@@ -122,12 +123,13 @@ async function loadBraintreePaypal(params) {
     const urlSearchParams = new URLSearchParams(paypalParams).toString();
 
     await loadScript(
-      'braintree-paypal-sdk',
+      params.namespace || 'braintree-paypal-sdk',
       `https://www.paypal.com/sdk/js?${urlSearchParams}`,
+      params.namespace ? { 'data-namespace': params.namespace } : {},
     );
   }
 
-  if (!window.paypal) {
+  if (!window[params.namespace || 'paypal']) {
     console.error('Warning: Braintree PayPal was not loaded');
   }
 }

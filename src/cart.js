@@ -1,8 +1,58 @@
 import { cloneDeep } from './utils';
 import { cleanProductOptions } from './products';
+import { isCartQuantity } from './cart-summary';
 
-function methods(api, options) {
+export function requireCartResult(cart, { requireId = true } = {}) {
+  if (cart === null) return null;
+  if (
+    typeof cart !== 'object' ||
+    Array.isArray(cart) ||
+    ((requireId || cart.id !== undefined) &&
+      (typeof cart.id !== 'string' || !cart.id.trim())) ||
+    (cart.items !== undefined && !Array.isArray(cart.items)) ||
+    (cart.item_quantity !== undefined && !isCartQuantity(cart.item_quantity)) ||
+    (cart.itemQuantity !== undefined && !isCartQuantity(cart.itemQuantity)) ||
+    cart.error ||
+    cart.errors
+  )
+    throw new Error('Invalid cart response');
+  return cart;
+}
+
+function methods(api, options, observation) {
+  function changeState(cart, request) {
+    return cart.requestStateSync(async (scope) => {
+      const result = await request(scope);
+      options.signal?.throwIfAborted();
+      if (
+        !result?.errors &&
+        (scope === undefined || scope === observation.check())
+      )
+        cart.state = result;
+      return result;
+    });
+  }
+
+  function takeReadQuery(cart) {
+    if (!cart.cacheClear) return;
+    cart.cacheClear = false;
+    return { $cache: false };
+  }
+
+  function readNative(query) {
+    if (!query && observation?.readProvenAbsent()) return null;
+    return api.request('get', '/cart', query);
+  }
+
+  function updateData(cart, data) {
+    return data.items?.map
+      ? { ...data, items: data.items.map(cart.getItemData) }
+      : data;
+  }
+
   return {
+    getSummary: () => observation?.getSummary(),
+    subscribe: (listener) => observation.subscribe(listener),
     state: null,
     order: null,
     settings: null,
@@ -10,17 +60,8 @@ function methods(api, options) {
     pendingRequests: [],
     cacheClear: false,
 
-    async requestStateChange(method, url, id, data) {
-      return this.requestStateSync(async () => {
-        const result = await api.request(method, url, id, data);
-
-        if (result && result.errors) {
-          return result;
-        }
-
-        this.state = result;
-        return result;
-      });
+    requestStateChange(method, url, id, data) {
+      return changeState(this, () => api.request(method, url, id, data));
     },
 
     nextRequest() {
@@ -40,16 +81,21 @@ function methods(api, options) {
     },
 
     async requestStateSync(handler) {
+      const scope = observation?.active ? observation.check() : undefined;
+      const run = () => {
+        if (scope !== undefined) observation.assertScope(scope);
+        return handler(scope);
+      };
       if (this.requested) {
         return new Promise((resolve, reject) => {
-          this.pendingRequests.push({ handler, resolve, reject });
+          this.pendingRequests.push({ handler: run, resolve, reject });
         });
       }
 
       this.requested = true;
 
       try {
-        const result = await handler();
+        const result = await run();
 
         return result;
       } finally {
@@ -58,15 +104,9 @@ function methods(api, options) {
     },
 
     get() {
-      if (options.getCart) {
-        return options.getCart();
-      }
-      let data;
-      if (this.cacheClear) {
-        this.cacheClear = false;
-        data = { $cache: false };
-      }
-      return this.requestStateChange('get', '/cart', undefined, data);
+      if (options.getCart) return options.getCart();
+      const query = takeReadQuery(this);
+      return changeState(this, () => readNative(query));
     },
 
     clearCache() {
@@ -120,17 +160,25 @@ function methods(api, options) {
     },
 
     update(input) {
-      let data = input;
-      if (data.items && data.items.map) {
-        data = {
-          ...data,
-          items: data.items.map(this.getItemData),
-        };
+      if (options.updateCart) return options.updateCart(input);
+      return this.requestStateChange('put', '/cart', updateData(this, input));
+    },
+
+    // Checkout needs the current guest/account before setting billing data.
+    // The native read and its dependent write occupy one queue position.
+    async updateAfterRead(prepare) {
+      if (options.getCart || options.updateCart) {
+        const scope = options.signal ? observation.check() : undefined;
+        const current = await this.get();
+        if (scope !== undefined) observation.assertScope(scope);
+        return this.update(prepare(current));
       }
-      if (options.updateCart) {
-        return options.updateCart(input);
-      }
-      return this.requestStateChange('put', '/cart', data);
+      const query = takeReadQuery(this);
+      return changeState(this, async (scope) => {
+        const current = await readNative(query);
+        if (scope !== undefined) observation.assertScope(scope);
+        return api.request('put', '/cart', updateData(this, prepare(current)));
+      });
     },
 
     applyCoupon(code) {
@@ -150,21 +198,29 @@ function methods(api, options) {
     },
 
     async getShippingRates() {
-      await this.requestStateChange('get', '/cart/shipment-rating');
-      return this.state[
+      const result = await this.requestStateChange(
+        'get',
+        '/cart/shipment-rating',
+      );
+      const current = observation?.active ? result : this.state;
+      return current[
         options.useCamelCase ? 'shipmentRating' : 'shipment_rating'
       ];
     },
 
     // input: { captcha_token } when the store requires a CAPTCHA to submit orders
     async submitOrder(input = undefined) {
+      const scope = observation?.active ? observation.check() : undefined;
       const result = await this.requestStateChange(
         'post',
         '/cart/order',
         undefined,
         input,
       );
-      if (result.errors) {
+      if (
+        result.errors ||
+        (scope !== undefined && scope !== observation.check())
+      ) {
         return result;
       }
       this.state = null;
