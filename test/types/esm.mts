@@ -85,6 +85,13 @@ export const taxCode: Promise<string | undefined> = camelClient.cart
   .getShippingRates()
   .then((rating) => rating?.services?.[0]?.taxCode);
 
+export const variantStock: Promise<Product['stock_status']> = client.products
+  .get('id')
+  .then((item) => item?.variants?.results[0]?.stock_status);
+export const variantStockCamel: Promise<Product['stock_status']> = camelClient.products
+  .get('id')
+  .then((item) => item?.variants?.results[0]?.stockStatus);
+
 // A Turnstile token goes with the order, in the client's case
 void client.cart.submitOrder({ captcha_token: 'token' });
 void camelClient.cart.submitOrder({ captchaToken: 'token' });

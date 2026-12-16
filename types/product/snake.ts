@@ -121,6 +121,14 @@ export interface PurchaseOptions {
   subscription?: SubscriptionPurchaseOption;
 }
 
+type StockStatus =
+  | 'discontinued'
+  | 'preorder'
+  | 'backorder'
+  | 'in_stock'
+  | 'out_of_stock'
+  | null;
+
 export interface Variant extends BaseModel {
   active?: boolean;
   archived?: boolean;
@@ -139,6 +147,7 @@ export interface Variant extends BaseModel {
   purchase_options?: PurchaseOptions;
   sku?: string;
   stock_level?: number;
+  stock_status?: StockStatus;
   /** @deprecated use `purchase_options.subscription` instead */
   subscription_interval?: SubscriptionInterval;
   /** @deprecated use `purchase_options.subscription` instead */
@@ -194,13 +203,7 @@ export interface Product extends BaseModel {
   slug?: string;
   stock_level?: number;
   stock_purchasable?: boolean;
-  stock_status?:
-    | 'discontinued'
-    | 'preorder'
-    | 'backorder'
-    | 'in_stock'
-    | 'out_of_stock'
-    | null;
+  stock_status?: StockStatus;
   stock_tracking?: boolean;
   tags?: string[];
   type?: 'standard' | 'subscription' | 'bundle' | 'giftcard';
