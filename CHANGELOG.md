@@ -30,6 +30,7 @@
 - A payment script that fails to load, or doesn't load within 30 seconds, is reported with an error naming the script — through the payment method's `onError`, or `{ error }` from `authenticate()` — instead of leaving checkout waiting forever. A retry starts a new request after a load error. After a timeout, a retry waits for the original request if it is still pending. Stripe.js missing after its script loaded is reported as `Stripe was not loaded` instead of a `TypeError`.
 - `payment.createElements()` called again for the same element ids, during or after an earlier call, shows each wallet button once instead of adding another: the latest call for an id renders, into the element that has the id when its button mounts, and earlier calls render nothing. The earlier button is closed (PayPal, direct and through Braintree) or removed (Apple Pay and Google Pay through Authorize.Net, Braintree and ConvesioPay, and Sezzle).
 - Types: `products.get()` resolves `Product | null`; a product that does not exist comes back as `null`.
+- Product variants now include the optional `stock_status` field in TypeScript (`stockStatus` with `useCamelCase`).
 - Types: `cart.getShippingRates()` resolves the cart's `ShipmentRating` instead of the cart. While the cart cannot be rated yet, for example without a shipping country, it resolves `null`, or `undefined` if the cart response omits the rating.
 
 ## 5.12.1 - 2026-11-24
