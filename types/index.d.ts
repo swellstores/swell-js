@@ -170,6 +170,14 @@ export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
    * challenge times out or fails.
    */
   getCaptchaToken?: () => Promise<string | null | undefined>;
+  /**
+   * Called with the proof (`captcha_proof`) a create-intent request returns
+   * when its captcha passed. Send it as `captcha_proof` with the order, for a
+   * store that requires a CAPTCHA on orders, so the order needs no second
+   * token. The proof is for one order of the same cart and expires in
+   * minutes.
+   */
+  onCaptchaProof?: (proof: string) => void;
   /** Ad attribution, when the store captures it. Auto collects permitted
    * tagged landings after load. Wait defers collection until consent.set().
    * Off sends only explicit choices and omits the visitor header on ordinary
@@ -216,10 +224,11 @@ export type ResultsResponseCamel<T> = ConvertSnakeToCamelCase<
   ResultsResponse<T>
 >;
 
-// A Turnstile token, for a store that requires a CAPTCHA to submit orders
+// A Turnstile token, or the proof an intent with a passed CAPTCHA returned
+// (see `onCaptchaProof`), for a store that requires a CAPTCHA to submit orders
 type CaptchaInputCase = MakeCase<
-  { captcha_token?: string },
-  { captchaToken?: string }
+  { captcha_token?: string; captcha_proof?: string },
+  { captchaToken?: string; captchaProof?: string }
 >;
 
 type ResultsResponseCase<T> = MakeCase<

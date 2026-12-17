@@ -238,7 +238,28 @@ async function vaultRequest(method, url, data, options) {
     throw err;
   }
 
+  if (isCreateIntentRequest(method, url)) {
+    passCaptchaProof(result.$data, options);
+  }
+
   return result.$data;
+}
+
+// A create-intent answer that carries `captcha_proof`: the captcha passed for
+// this cart. The host keeps it for the order submit, so the order needs no
+// second captcha. A failing host callback doesn't fail the intent.
+function passCaptchaProof(intent, options) {
+  const proof = intent?.captcha_proof;
+
+  if (!proof || typeof options.onCaptchaProof !== 'function') {
+    return;
+  }
+
+  try {
+    options.onCaptchaProof(proof);
+  } catch {
+    // The proof is optional: the order can still carry a captcha token
+  }
 }
 
 function serializeData(data) {

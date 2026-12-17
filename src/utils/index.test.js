@@ -269,6 +269,79 @@ describe('utils/index', () => {
       expect(getCaptchaToken).not.toHaveBeenCalled();
     });
 
+    describe('captcha proof', () => {
+      const answer = (data) =>
+        fetch.mockResponse(JSON.stringify({ $status: 200, $data: data }));
+
+      it('hands the proof of a create-intent answer to the host', async () => {
+        const onCaptchaProof = jest.fn();
+        answer({ id: 'pi_1', captcha_proof: 'proof-1' });
+
+        const result = await vaultRequest(
+          'post',
+          '/intent',
+          { gateway: 'stripe' },
+          { ...options, onCaptchaProof },
+        );
+
+        expect(onCaptchaProof).toHaveBeenCalledTimes(1);
+        expect(onCaptchaProof).toHaveBeenCalledWith('proof-1');
+        expect(result).toEqual({ id: 'pi_1', captcha_proof: 'proof-1' });
+      });
+
+      it('has nothing to hand over when the answer has no proof', async () => {
+        const onCaptchaProof = jest.fn();
+        answer({ id: 'pi_1' });
+
+        await vaultRequest(
+          'post',
+          '/intent',
+          { gateway: 'stripe' },
+          { ...options, onCaptchaProof },
+        );
+
+        expect(onCaptchaProof).not.toHaveBeenCalled();
+      });
+
+      it('ignores a proof in the answer to other requests', async () => {
+        const onCaptchaProof = jest.fn();
+        answer({ id: 'pi_1', captcha_proof: 'proof-1' });
+
+        await vaultRequest(
+          'put',
+          '/intent',
+          { gateway: 'stripe' },
+          { ...options, onCaptchaProof },
+        );
+
+        expect(onCaptchaProof).not.toHaveBeenCalled();
+      });
+
+      it('works without a host callback', async () => {
+        answer({ id: 'pi_1', captcha_proof: 'proof-1' });
+
+        await expect(
+          vaultRequest('post', '/intent', { gateway: 'stripe' }, options),
+        ).resolves.toEqual({ id: 'pi_1', captcha_proof: 'proof-1' });
+      });
+
+      it('still creates the intent when the host callback throws', async () => {
+        const onCaptchaProof = jest.fn(() => {
+          throw new Error('host bug');
+        });
+        answer({ id: 'pi_1', captcha_proof: 'proof-1' });
+
+        await expect(
+          vaultRequest(
+            'post',
+            '/intent',
+            { gateway: 'stripe' },
+            { ...options, onCaptchaProof },
+          ),
+        ).resolves.toEqual({ id: 'pi_1', captcha_proof: 'proof-1' });
+      });
+    });
+
     it('aborts the request when the captcha provider rejects', async () => {
       const getCaptchaToken = jest
         .fn()
