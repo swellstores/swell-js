@@ -231,6 +231,12 @@ type CaptchaInputCase = MakeCase<
   { captchaToken?: string; captchaProof?: string }
 >;
 
+// The proof an intent with a passed CAPTCHA carries
+type CaptchaProofCase = MakeCase<
+  { captcha_proof?: string },
+  { captchaProof?: string }
+>;
+
 type ResultsResponseCase<T> = MakeCase<
   ResultsResponse<T>,
   ResultsResponseCamel<T>
@@ -495,7 +501,14 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
      */
     handleAsyncRedirect(order: object): Promise<boolean>;
 
-    createIntent(input: { gateway: string; intent: object }): Promise<object>;
+    /**
+     * The gateway's intent, with `captcha_proof` (`captchaProof` in camel
+     * case) when its captcha passed; see `onCaptchaProof`
+     */
+    createIntent(input: {
+      gateway: string;
+      intent: object;
+    }): Promise<object & CaptchaProofCase[C]>;
 
     updateIntent(input: { gateway: string; intent: object }): Promise<object>;
 
