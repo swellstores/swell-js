@@ -160,6 +160,7 @@ export default function createApi(
       options.updateCart = observeHook('write', opt.updateCart);
       options.headers = opt.headers || {};
       options.getCaptchaToken = opt.getCaptchaToken;
+      options.onCaptchaProof = opt.onCaptchaProof;
       options.attribution = opt.attribution;
 
       observation.init(opt);

@@ -208,7 +208,7 @@ function methods(api, options, observation) {
       ];
     },
 
-    // input: { captcha_token } when the store requires a CAPTCHA to submit orders
+    // input: { captcha_token } or { captcha_proof } when the store requires a CAPTCHA to submit orders
     async submitOrder(input = undefined) {
       const scope = observation?.active ? observation.check() : undefined;
       const result = await this.requestStateChange(
