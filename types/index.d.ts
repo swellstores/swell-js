@@ -237,6 +237,14 @@ type CaptchaProofCase = MakeCase<
   { captchaProof?: string }
 >;
 
+// Markets: what moving a cart to another market changed, for the shopper
+type MarketChangesCase = MakeCase<
+  {
+    $market_changes: { market: string; changes: object[]; message?: string };
+  },
+  { $marketChanges: { market: string; changes: object[]; message?: string } }
+>;
+
 type ResultsResponseCase<T> = MakeCase<
   ResultsResponse<T>,
   ResultsResponseCamel<T>
@@ -398,6 +406,27 @@ export interface SwellClient<C extends 'snake' | 'camel' = 'snake'> {
       id: string,
       input: Partial<CartItemCase[C]>,
     ): Promise<CartCase[C] | ErrorResponse>;
+
+    /**
+     * Markets: moves the cart to another market; its currency, prices and
+     * items follow. The answer carries `$market_changes` to show the shopper.
+     * With `preview`, the API answers only `{ $market_changes }`, saves
+     * nothing and the cart's state stays as it is
+     */
+    changeMarket(
+      id: string,
+      options?: { preview?: boolean },
+    ): Promise<
+      | (CartCase[C] & Partial<MarketChangesCase[C]>)
+      | MarketChangesCase[C]
+      | null
+    >;
+
+    /**
+     * Markets: ends the lock a started payment puts on the cart's market and
+     * currency, when the shopper abandons that payment
+     */
+    cancelPayment(): Promise<CartCase[C] | null>;
 
     applyCoupon(code: string): Promise<CartCase[C]>;
     removeCoupon(): Promise<CartCase[C]>;

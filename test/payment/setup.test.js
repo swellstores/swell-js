@@ -283,6 +283,49 @@ describePayment(
         );
       });
 
+      it("should save the card on a business entity's own Stripe account", async () => {
+        const { stripe } = mockStripe();
+        const entityIntent = jest.fn(async () => ({
+          client_secret: 'seti_ca',
+          publishable_key: 'pk_test_ca',
+        }));
+
+        const setup = await payment.setupPaymentMethod({
+          card: {
+            ...card,
+            publishableKey: 'pk_test_ca',
+            getSetupIntent: entityIntent,
+          },
+        });
+        const saved = await setup.confirm();
+
+        expect(window.Stripe).toHaveBeenCalledTimes(1);
+        expect(window.Stripe).toHaveBeenCalledWith('pk_test_ca', {
+          apiVersion: expect.any(String),
+        });
+        expect(stripe.confirmCardSetup).toHaveBeenCalledWith('seti_ca', {
+          payment_method: 'pm_card',
+        });
+        // the entity's key is a test key, whatever the store's mode
+        expect(saved).toMatchObject({ token: 'pm_card', test: true });
+        // a checkout on the page keeps the store's Stripe
+        expect(options.providerStates.get(StripeCardPayment)).toEqual({});
+      });
+
+      it('should refuse a SetupIntent made on another Stripe account than the fields', async () => {
+        const { stripe } = mockStripe();
+        getSetupIntent.mockResolvedValueOnce({
+          client_secret: 'seti_ca',
+          publishable_key: 'pk_ca',
+        });
+
+        const setup = await payment.setupPaymentMethod({ card });
+
+        await expect(setup.confirm()).rejects.toThrow('card.publishableKey');
+        expect(window.Stripe).toHaveBeenCalledWith('pk', expect.any(Object));
+        expect(stripe.confirmCardSetup).not.toHaveBeenCalled();
+      });
+
       it('should pass on the host error from getSetupIntent unchanged', async () => {
         const { stripe } = mockStripe();
         const hostError = Object.assign(new Error('Too many attempts'), {

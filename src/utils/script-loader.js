@@ -34,10 +34,24 @@ async function loadStripe() {
   }
 }
 
-async function loadPaypal(params) {
-  if (!window[params.namespace || 'paypal']) {
-    const { vault, currency, client_id, merchant_id } = params;
+// The PayPal account the SDK was loaded for, by script id
+const PAYPAL_ACCOUNTS = {};
 
+async function loadPaypal(params) {
+  const { vault, currency, client_id, merchant_id } = params;
+  const scriptId = params.namespace || 'paypal-sdk';
+  const account = `${client_id}:${merchant_id || ''}`;
+
+  // Markets: a cart in another market pays through that market's PayPal
+  // merchant, and the SDK takes one merchant per load. An SDK swell-js loaded
+  // for another account is loaded again
+  if (PAYPAL_ACCOUNTS[scriptId] && PAYPAL_ACCOUNTS[scriptId] !== account) {
+    document.getElementById(scriptId)?.remove();
+    delete window[params.namespace || 'paypal'];
+    delete PAYPAL_ACCOUNTS[scriptId];
+  }
+
+  if (!window[params.namespace || 'paypal']) {
     const paypalParams = {
       currency,
       'client-id': client_id,
@@ -60,13 +74,14 @@ async function loadPaypal(params) {
     const urlSearchParams = new URLSearchParams(paypalParams).toString();
 
     await loadScript(
-      params.namespace || 'paypal-sdk',
+      scriptId,
       `https://www.paypal.com/sdk/js?${urlSearchParams}`,
       {
         'data-partner-attribution-id': 'SwellCommerce_SP',
         ...(params.namespace && { 'data-namespace': params.namespace }),
       },
     );
+    PAYPAL_ACCOUNTS[scriptId] = account;
   }
 
   if (!window[params.namespace || 'paypal']) {

@@ -113,6 +113,36 @@ describe('utils/index', () => {
 
       await expect(loadScripts(['stripe-js'])).rejects.toThrow('not loaded');
     });
+
+    it('should load PayPal again for another merchant only', async () => {
+      global.window = {};
+      global.document.getElementById = (id) =>
+        global.headScripts.find((script) => script.id === id);
+      const appendChild = global.document.head.appendChild;
+      global.document.head.appendChild = (script) => {
+        global.window.paypal = { merchant: script.src };
+        appendChild(script);
+      };
+      const load = (merchant_id) =>
+        loadScripts([
+          {
+            id: 'paypal-sdk',
+            params: { client_id: 'clientId', merchant_id, currency: 'USD' },
+          },
+        ]);
+
+      await load('us_merchant');
+      await load('us_merchant');
+      expect(global.headScripts).toHaveLength(1);
+
+      // Markets: a cart that moved to another market pays its merchant
+      await load('ca_merchant');
+      expect(global.headScripts).toHaveLength(2);
+      expect(global.headScripts[0].removed).toBe(true);
+      expect(global.window.paypal.merchant).toContain(
+        'merchant-id=ca_merchant',
+      );
+    });
   });
 
   describe('#vaultRequest', () => {

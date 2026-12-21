@@ -95,6 +95,16 @@ export default class PaypalDirectPayment extends Payment {
       onError: this.onError.bind(this),
     };
 
+    // Markets: creating the PayPal order locks a cart in a market to its
+    // market, currency and payment account until the payment ends. When the
+    // shopper closes the popup or the payment fails, the lock is ended, so
+    // they can change the address or currency again. Only a cart in a market
+    // is ever locked, so the button stays as it was for any other cart.
+    if (cart.market_id) {
+      buttonsOptions.onCancel = this._onCancel.bind(this);
+      buttonsOptions.onError = this._onError.bind(this);
+    }
+
     if (requireShipping) {
       buttonsOptions.onShippingAddressChange =
         this._onShippingAddressChange.bind(this);
@@ -222,8 +232,35 @@ export default class PaypalDirectPayment extends Payment {
       gateway: 'paypal',
       intent: orderData,
     });
+    this._paymentStarted = true;
 
     return order.id;
+  }
+
+  async _onCancel() {
+    await this._cancelPayment();
+  }
+
+  /** @param {Error} error */
+  async _onError(error) {
+    await this._cancelPayment();
+    this.onError(error);
+  }
+
+  // Ends the cart's payment lock once per PayPal order. A failed request is
+  // left alone: the lock also ends on its own within the hour.
+  async _cancelPayment() {
+    if (!this._paymentStarted) {
+      return;
+    }
+
+    this._paymentStarted = false;
+
+    try {
+      await this.api.cart.cancelPayment();
+    } catch {
+      // Nothing to tell the shopper, who cancelled or already sees the error
+    }
   }
 
   /**
@@ -312,6 +349,8 @@ export default class PaypalDirectPayment extends Payment {
    * @param {OnApproveActions} actions
    */
   async _onApprove(data, actions) {
+    // The payment goes on, so the cart stays locked to it
+    this._paymentStarted = false;
     const order = await actions.order.get();
     const orderId = order.id;
     const payer = order.payment_source?.paypal || order.payer;

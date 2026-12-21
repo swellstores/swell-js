@@ -172,8 +172,21 @@ export interface InputPaymentSetupCard
     Pick<InputPaymentStripePaymentElement, 'appearance'> {
   /** Stripe: Payment Element options, over the same defaults as `createElements` */
   options?: object;
-  /** Stripe, required: called by `confirm()` once the fields are valid; the host starts the setup for its account */
-  getSetupIntent?: () => Promise<{ client_secret: string }>;
+  /**
+   * Stripe: the publishable key of the account the host's SetupIntent is made
+   * on, when it isn't the store's Stripe (a business entity's own account).
+   * The fields are mounted with it, so it's needed before `confirm()`
+   */
+  publishableKey?: string;
+  /**
+   * Stripe, required: called by `confirm()` once the fields are valid; the
+   * host starts the setup for its account. A `publishable_key` other than the
+   * fields' account rejects: pass it as `publishableKey` instead
+   */
+  getSetupIntent?: () => Promise<{
+    client_secret: string;
+    publishable_key?: string;
+  }>;
 }
 
 /** The card `setupPaymentMethod` saved, for the host to store on the account */

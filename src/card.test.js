@@ -77,6 +77,27 @@ describe('card', () => {
         }),
       ).rejects.toThrow('Test error');
     });
+
+    // Markets: a token is made on the account of the company that sells
+    // through the cart's market, as payment intents are
+    it('should name the session cart the token is for', async () => {
+      fetch.mockResponseOnce(JSON.stringify({ id: 'cart1' }));
+      await api.cart.get();
+      fetch.mockResponseOnce(
+        JSON.stringify({ $data: { token: 't_test', cart_id: 'cart1' } }),
+      );
+
+      const token = await api.card.createToken({
+        number: '4242 4242 4242 4242',
+        exp_month: 1,
+        exp_year: getExpYear(5),
+        cvc: '098',
+      });
+
+      expect(fetch.mock.calls[1][0]).toContain('%24data%5Bcart_id%5D=cart1&');
+      // The card saved from the answer doesn't carry the cart
+      expect(token).toEqual({ token: 't_test' });
+    });
   });
 
   describe('expiry', () => {
