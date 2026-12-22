@@ -181,6 +181,24 @@ function methods(api, options, observation) {
       });
     },
 
+    // Markets: moves the cart to another market (its currency, prices and
+    // items follow), answered with `$market_changes: { market, changes,
+    // message }` to show the shopper. With `preview`, the API answers the
+    // changes alone and saves nothing, so the cart's state stays as it is.
+    changeMarket(id, { preview = false } = {}) {
+      const input = { $change_market: id };
+      if (preview) input.$preview = true;
+      if (options.updateCart || !preview) return this.update(input);
+      return this.requestStateSync(() => api.request('put', '/cart', input));
+    },
+
+    // Markets: a payment intent locks the cart's market and currency until
+    // the payment ends. A shopper who abandons the payment ends the lock
+    // with this, so they can change the address or currency again.
+    cancelPayment() {
+      return this.update({ $cancel_payment: true });
+    },
+
     applyCoupon(code) {
       return this.requestStateChange('put', '/cart/coupon', { code });
     },

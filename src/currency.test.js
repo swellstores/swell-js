@@ -168,6 +168,63 @@ describe('currency', () => {
       expect(api.currency.code).toEqual('USD');
       expect(api.currency.state).toEqual(mockSettingState.store.currencies[1]);
     });
+
+    // Markets: a cart in a market keeps a currency its market doesn't sell in
+    describe('when the session refuses the currency', () => {
+      const refusal = {
+        error: {
+          message: 'Canada sells in CAD',
+          code: 'CURRENCY_NOT_IN_MARKET',
+          param: 'currency',
+        },
+      };
+
+      it("should go back to the session's currency", async () => {
+        await api.currency.select('AUD');
+        fetch.mockResponseOnce(JSON.stringify(refusal), { status: 400 });
+        fetch.mockResponseOnce(JSON.stringify({ currency: 'EUR' }));
+
+        await expect(api.currency.select('USD')).rejects.toMatchObject({
+          code: 'CURRENCY_NOT_IN_MARKET',
+        });
+        expect(fetch.mock.calls[2][0]).toEqual(
+          'https://test.swell.store/api/session',
+        );
+        expect(fetch.mock.calls[2][1]).toHaveProperty('method', 'get');
+        expect(api.currency.code).toEqual('EUR');
+        expect(api.currency.state).toEqual(
+          mockSettingState.store.currencies[2],
+        );
+      });
+
+      it('should keep the currency selected before when the session has none', async () => {
+        await api.currency.select('AUD');
+        fetch.mockResponseOnce(JSON.stringify(refusal), { status: 400 });
+        fetch.mockResponseOnce(JSON.stringify({}));
+
+        await expect(api.currency.select('USD')).rejects.toThrow(
+          'Canada sells in CAD',
+        );
+        expect(api.currency.code).toEqual('AUD');
+      });
+
+      it('should take the currency the session answers', async () => {
+        fetch.mockResponseOnce(JSON.stringify({ currency: 'EUR' }));
+
+        await api.currency.select('USD');
+
+        expect(api.currency.code).toEqual('EUR');
+        expect(fetch.mock.calls).toHaveLength(1);
+      });
+
+      it('should keep the selected currency after any other error', async () => {
+        fetch.mockResponseOnce('', { status: 500 });
+
+        await expect(api.currency.select('USD')).rejects.toThrow();
+        expect(api.currency.code).toEqual('USD');
+        expect(fetch.mock.calls).toHaveLength(1);
+      });
+    });
   });
 
   describe('get', () => {

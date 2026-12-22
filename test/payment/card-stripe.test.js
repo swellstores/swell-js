@@ -93,6 +93,49 @@ describePayment('payment/card/stripe', (_request, options, _paymentMock) => {
       ).rejects.toThrow(/requires_capture/);
       expect(payment.resetAsyncPayment).toHaveBeenCalledWith('test_payment_id');
     });
+
+    it("should confirm with the Stripe of the payment's account", async () => {
+      const StripeCardPayment = (await import('../../src/payment/card/stripe'))
+        .default;
+      const authenticate = async (answer) => {
+        const payment = new StripeCardPayment(
+          _request,
+          options,
+          {},
+          { card: { publishable_key: 'pk' } },
+        );
+        payment.updateIntent = jest.fn(async () => ({
+          client_secret: 's',
+          ...answer,
+        }));
+        payment.loadScripts = jest.fn(async () => null);
+        payment.resetAsyncPayment = jest.fn(async () => null);
+        window.Stripe = jest.fn(() => ({
+          confirmCardPayment: async () => ({
+            paymentIntent: { status: 'requires_capture' },
+          }),
+        }));
+
+        const result = await payment.authenticate({
+          id: 'test_payment_id',
+          transaction_id: 'pi_1',
+          card: { token: 'pm_test' },
+        });
+
+        expect(result).toEqual({ status: 'requires_capture' });
+        expect(payment.updateIntent).toHaveBeenCalledWith({
+          gateway: 'stripe',
+          intent: { id: 'pi_1', payment_method: 'pm_test' },
+          payment_id: 'test_payment_id',
+        });
+        return window.Stripe.mock.lastCall[0];
+      };
+
+      // A business entity's account, which the vault names
+      expect(await authenticate({ publishable_key: 'pk_ca' })).toBe('pk_ca');
+      // The store's, as before
+      expect(await authenticate({})).toBe('pk');
+    });
   });
 });
 

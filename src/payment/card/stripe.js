@@ -266,6 +266,45 @@ export default class StripeCardPayment extends Payment {
   }
 
   /**
+   * The Stripe a card is saved with. A business entity (a company the store
+   * sells through) can have its own Stripe account, and a payment method and
+   * the SetupIntent that saves it must be on the same account. The host names
+   * that account's key as `publishableKey`; else it's the store's Stripe.
+   *
+   * @returns {{ stripe: Stripe, publishableKey: string }}
+   */
+  _setupStripe() {
+    return this._stripeFor(this.params.publishableKey);
+  }
+
+  /**
+   * The Stripe of the account a publishable key names: the store's when it's
+   * missing or the store's own key
+   *
+   * @param {string} [publishableKey]
+   * @returns {{ stripe: Stripe, publishableKey: string }}
+   */
+  _stripeFor(publishableKey) {
+    const storeKey = this.method.publishable_key;
+
+    if (!publishableKey || publishableKey === storeKey) {
+      return { stripe: this.stripe, publishableKey: storeKey };
+    }
+
+    if (!window.Stripe) {
+      throw new LibraryNotLoadedError('Stripe');
+    }
+
+    // Not kept in the provider state, which a checkout on the page shares
+    return {
+      stripe: window.Stripe(publishableKey, {
+        apiVersion: STRIPE_API_VERSION,
+      }),
+      publishableKey,
+    };
+  }
+
+  /**
    * Saves a card without a cart: mounts the Payment Element in setup mode;
    * `confirm()` confirms the host's SetupIntent, 3-D Secure in Stripe's window.
    * The elements stay out of the class fields a checkout's tokenize reads.
@@ -282,13 +321,19 @@ export default class StripeCardPayment extends Payment {
     const { store } = await this.getSettings();
     const { signal } = this.options;
     signal?.throwIfAborted();
+    const { stripe, publishableKey } = this._setupStripe();
+    // A business entity's account is in the mode its key names
+    const live =
+      publishableKey === this.method.publishable_key
+        ? isLiveMode(this.method.mode)
+        : publishableKey.startsWith('pk_live_');
     // Stripe needs the currency for the Payment Element in setup mode too
     const elementsOptions = {
       ...SETUP_ELEMENTS_OPTIONS,
       currency: intentCurrency(store || {}),
     };
     const elements = createPaymentElements(
-      this.stripe,
+      stripe,
       elementsOptions,
       this.params,
     );
@@ -299,7 +344,7 @@ export default class StripeCardPayment extends Payment {
         signal?.throwIfAborted();
         // no cart: the billing details Stripe needs with the element's `never` stay empty
         const { paymentMethod, error } = await createPaymentMethodFromElements(
-          this.stripe,
+          stripe,
           elements,
           elementsOptions,
           { billing: {} },
@@ -311,9 +356,20 @@ export default class StripeCardPayment extends Payment {
           throw stripeError(error);
         }
 
-        const { client_secret } = await this.params.getSetupIntent();
+        const { client_secret, publishable_key } =
+          await this.params.getSetupIntent();
         signal?.throwIfAborted();
-        const result = await this.stripe.confirmCardSetup(client_secret, {
+
+        // A SetupIntent made on another Stripe account (a business entity's)
+        // can't save the card these fields made, and Stripe would only answer
+        // that it can't find the intent
+        if (publishable_key && publishable_key !== publishableKey) {
+          throw new Error(
+            'The SetupIntent is on another Stripe account than the card fields: pass its publishable_key as card.publishableKey',
+          );
+        }
+
+        const result = await stripe.confirmCardSetup(client_secret, {
           payment_method: paymentMethod.id,
         });
 
@@ -337,7 +393,7 @@ export default class StripeCardPayment extends Payment {
           last4,
           exp_month,
           exp_year,
-          ...(!isLiveMode(this.method.mode) && { test: true }),
+          ...(!live && { test: true }),
         };
       },
 
@@ -355,9 +411,12 @@ export default class StripeCardPayment extends Payment {
     // The payment is re-queried whatever happens here: an intent the shopper
     // already confirmed can't be updated, and the payment must still learn it
     try {
+      // The vault updates the intent on the payment's account, which can be
+      // a business entity's, and answers that account's publishable key
       const intent = await this.updateIntent({
         gateway: 'stripe',
         intent: { id, payment_method: token },
+        payment_id: payment.id,
       });
 
       if (intent.error) {
@@ -366,7 +425,10 @@ export default class StripeCardPayment extends Payment {
 
       await this.loadScripts(this.scripts);
 
-      return await this._confirmCardPayment(intent);
+      return await this._confirmCardPayment(
+        intent,
+        this._stripeFor(intent.publishable_key).stripe,
+      );
     } finally {
       await this.resetAsyncPayment(payment.id);
     }
@@ -393,10 +455,8 @@ export default class StripeCardPayment extends Payment {
     return intent;
   }
 
-  async _confirmCardPayment(intent) {
-    const actionResult = await this.stripe.confirmCardPayment(
-      intent.client_secret,
-    );
+  async _confirmCardPayment(intent, stripe = this.stripe) {
+    const actionResult = await stripe.confirmCardPayment(intent.client_secret);
 
     if (actionResult.error) {
       throw new Error(actionResult.error.message);

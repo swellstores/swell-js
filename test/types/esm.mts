@@ -99,6 +99,15 @@ void client.cart.submitOrder();
 // @ts-expect-error A snake_case client passes captcha_token.
 void client.cart.submitOrder({ captchaToken: 'token' });
 
+// Markets: moving the cart answers its changes, in the client's case
+export const marketMessage: Promise<string | undefined> = client.cart
+  .changeMarket('ca', { preview: true })
+  .then((result) => result?.$market_changes?.message);
+export const marketChangesCamel: Promise<object[] | undefined> = camelClient.cart
+  .changeMarket('ca')
+  .then((result) => result?.$marketChanges?.changes);
+void client.cart.cancelPayment();
+
 import { createClient } from 'swell-js/storefront';
 import { withPayments } from 'swell-js/payments';
 
@@ -114,6 +123,13 @@ const camel = createClient(projected, { transport: { type: 'swell-js-5' }, useCa
 export const camelPayments = withPayments(camel);
 export const camelResult: Promise<ConsentCamel> = camelPayments.consent.set({ saleOfData: false });
 camelPayments.payment.createElements({});
+// Markets: a card saved on a business entity's own Stripe account
+void camelPayments.payment.setupPaymentMethod({
+  card: {
+    publishableKey: 'pk_test_ca',
+    getSetupIntent: async () => ({ client_secret: 'seti', publishable_key: 'pk_test_ca' }),
+  },
+});
 // @ts-expect-error The camelCase client only accepts the camelCase input name.
 camelPayments.consent.set({ sale_of_data: false });
 // @ts-expect-error The factory requires a transport.

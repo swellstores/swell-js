@@ -113,6 +113,50 @@ describe('utils/index', () => {
 
       await expect(loadScripts(['stripe-js'])).rejects.toThrow('not loaded');
     });
+
+    it('should load PayPal again for another merchant or currency only', async () => {
+      // Every load waits a second at its end
+      jest.useFakeTimers();
+      global.window = {};
+      global.document.getElementById = (id) =>
+        global.headScripts.find(
+          (script) => script.id === id && !script.removed,
+        );
+      const appendChild = global.document.head.appendChild;
+      global.document.head.appendChild = (script) => {
+        global.window.paypal = { merchant: script.src };
+        appendChild(script);
+      };
+      const load = async (merchant_id, currency = 'USD') => {
+        const loading = loadScripts([
+          {
+            id: 'paypal-sdk',
+            params: { client_id: 'clientId', merchant_id, currency },
+          },
+        ]);
+        await jest.advanceTimersByTimeAsync(1200);
+        await loading;
+      };
+
+      await load('us_merchant');
+      await load('us_merchant');
+      expect(global.headScripts).toHaveLength(1);
+
+      // Markets: a cart that moved to another market pays its merchant
+      await load('ca_merchant');
+      expect(global.headScripts).toHaveLength(2);
+      expect(global.headScripts[0].removed).toBe(true);
+      expect(global.window.paypal.merchant).toContain(
+        'merchant-id=ca_merchant',
+      );
+
+      // The same merchant in another market's currency
+      await load('ca_merchant', 'CAD');
+      await load('ca_merchant', 'CAD');
+      expect(global.headScripts).toHaveLength(3);
+      expect(global.headScripts[1].removed).toBe(true);
+      expect(global.window.paypal.merchant).toContain('currency=CAD');
+    });
   });
 
   describe('#vaultRequest', () => {

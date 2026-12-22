@@ -1,4 +1,5 @@
 import api from './api';
+import PaypalDirectPayment from './payment/paypal/paypal';
 
 describe('cart', () => {
   beforeEach(() => {
@@ -302,6 +303,142 @@ describe('cart', () => {
         'body',
         JSON.stringify({ shipping: { name: 'Test Customer' } }),
       );
+    });
+  });
+
+  describe('changeMarket', () => {
+    it('should make request to PUT /api/cart with $change_market', async () => {
+      fetch.mockResponseOnce(JSON.stringify({ id: 'cart1', market_id: 'ca' }));
+      await api.cart.changeMarket('ca');
+
+      expect(fetch.mock.calls[0][0]).toEqual(
+        `https://test.swell.store/api/cart`,
+      );
+      expect(fetch.mock.calls[0][1]).toHaveProperty('method', 'put');
+      expect(fetch.mock.calls[0][1]).toHaveProperty(
+        'body',
+        JSON.stringify({ $change_market: 'ca' }),
+      );
+      expect(api.cart.state).toEqual({ id: 'cart1', market_id: 'ca' });
+    });
+
+    it('should preview the changes without replacing the cart state', async () => {
+      fetch.mockResponseOnce(JSON.stringify({ id: 'cart1', market_id: 'us' }));
+      await api.cart.get();
+      const changes = { $market_changes: { market: 'ca', changes: [] } };
+      fetch.mockResponseOnce(JSON.stringify(changes));
+
+      expect(await api.cart.changeMarket('ca', { preview: true })).toEqual(
+        changes,
+      );
+      expect(fetch.mock.calls[1][1]).toHaveProperty(
+        'body',
+        JSON.stringify({ $change_market: 'ca', $preview: true }),
+      );
+      expect(api.cart.state).toEqual({ id: 'cart1', market_id: 'us' });
+    });
+  });
+
+  describe('cancelPayment', () => {
+    it('should make request to PUT /api/cart with $cancel_payment', async () => {
+      await api.cart.cancelPayment();
+
+      expect(fetch.mock.calls[0][0]).toEqual(
+        `https://test.swell.store/api/cart`,
+      );
+      expect(fetch.mock.calls[0][1]).toHaveProperty('method', 'put');
+      expect(fetch.mock.calls[0][1]).toHaveProperty(
+        'body',
+        JSON.stringify({ $cancel_payment: true }),
+      );
+    });
+
+    describe('payment lock of a cart in a market', () => {
+      let buttons;
+
+      beforeEach(() => {
+        global.window = {
+          location: { origin: 'http://test.swell.test', pathname: '/' },
+          paypal: {
+            FUNDING: { PAYPAL: 'paypal' },
+            Buttons: jest.fn((options) => {
+              buttons = options;
+              return { isEligible: () => true, render: jest.fn() };
+            }),
+          },
+        };
+        global.document = {
+          getElementById: (id) => ({ id, classList: { add: jest.fn() } }),
+        };
+      });
+
+      afterEach(() => {
+        global.window = undefined;
+        global.document = undefined;
+      });
+
+      async function paypalButton(cart) {
+        const payment = new PaypalDirectPayment(
+          api,
+          api.options,
+          {},
+          {
+            paypal: { client_id: 'paypal_client_id', merchant_id: 'merchant' },
+          },
+        );
+        jest.spyOn(payment, 'loadScripts').mockResolvedValue();
+        jest.spyOn(payment, 'createIntent').mockResolvedValue({ id: 'order' });
+        await payment.createElements({
+          id: 'cart1',
+          capture_total: 10,
+          currency: 'CAD',
+          ...cart,
+        });
+        return payment;
+      }
+
+      it('should end it once when the shopper closes the PayPal popup', async () => {
+        await paypalButton({ market_id: 'ca' });
+
+        // Nothing started a payment yet
+        await buttons.onCancel();
+        expect(fetch).not.toHaveBeenCalled();
+
+        await buttons.createOrder();
+        await buttons.onCancel();
+        await buttons.onCancel();
+        expect(fetch.mock.calls).toHaveLength(1);
+        expect(fetch.mock.calls[0][0]).toEqual(
+          `https://test.swell.store/api/cart`,
+        );
+        expect(fetch.mock.calls[0][1]).toHaveProperty(
+          'body',
+          JSON.stringify({ $cancel_payment: true }),
+        );
+      });
+
+      it('should end it when the PayPal payment fails, then report the error', async () => {
+        const onError = jest.fn();
+        const payment = await paypalButton({ market_id: 'ca' });
+        payment.params.onError = onError;
+        const error = new Error('Declined');
+
+        await buttons.createOrder();
+        await buttons.onError(error);
+        expect(fetch.mock.calls[0][1]).toHaveProperty(
+          'body',
+          JSON.stringify({ $cancel_payment: true }),
+        );
+        expect(onError).toHaveBeenCalledWith(error);
+      });
+
+      it('should leave a cart outside markets as before', async () => {
+        await paypalButton({});
+
+        expect(buttons).not.toHaveProperty('onCancel');
+        await buttons.createOrder();
+        expect(fetch).not.toHaveBeenCalled();
+      });
     });
   });
 

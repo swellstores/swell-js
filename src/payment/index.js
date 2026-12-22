@@ -35,6 +35,7 @@ import {
   toSnake,
   toCamel,
   pick,
+  get,
 } from '../utils';
 
 export default class PaymentController {
@@ -92,8 +93,11 @@ export default class PaymentController {
       throw new Error('Payment element parameters are not provided');
     }
 
-    const paymentInstances = await this._createPaymentInstances(params);
     const cart = await this.payment.getCart();
+    const paymentInstances = await this._createPaymentInstances(
+      params,
+      this._cartMarket(cart),
+    );
 
     await this._performPaymentAction(
       paymentInstances,
@@ -114,7 +118,10 @@ export default class PaymentController {
       throw new Error('Tokenization parameters are not provided');
     }
 
-    const paymentInstances = await this._createPaymentInstances(params);
+    const paymentInstances = await this._createPaymentInstances(
+      params,
+      this._cartMarket(),
+    );
 
     await this._performPaymentAction(paymentInstances, 'tokenize');
   }
@@ -188,7 +195,10 @@ export default class PaymentController {
 
     removeUrlParams();
 
-    const paymentInstances = await this._createPaymentInstances(params);
+    const paymentInstances = await this._createPaymentInstances(
+      params,
+      this._cartMarket(),
+    );
 
     await this._performPaymentAction(
       paymentInstances,
@@ -212,7 +222,9 @@ export default class PaymentController {
         throw new UnsupportedPaymentMethodError(method, gateway);
       }
 
-      const paymentMethods = await this._getPaymentMethods();
+      const paymentMethods = await this._getPaymentMethods(
+        payment.market_id || this._cartMarket(),
+      );
       const methodSettings = paymentMethods[method];
 
       if (!methodSettings) {
@@ -264,12 +276,39 @@ export default class PaymentController {
     );
   }
 
-  async _getPaymentMethods() {
-    const paymentMethods = await settingsApi(this.api, this.options).payments();
+  // A cart is only in a market when the markets gate is on. Payment settings
+  // are read in the cart's market, so a cart in another market than the
+  // page's pays through its own business entity's accounts. Falling back to
+  // the last market read keeps tokenize and handleRedirect on the account
+  // that createElements mounted.
+  _cartMarket(cart = get(this.api, 'cart.state')) {
+    const id = get(cart, 'market_id') || get(cart, 'marketId');
+
+    return id || this._paymentsMarket || undefined;
+  }
+
+  async _getPaymentMethods(market) {
+    const settings = settingsApi(this.api, this.options);
+    const paymentMethods = market
+      ? settings.decodeLocale(
+          await this.api.request('get', '/settings/payments', {
+            $market: market,
+          }),
+        )
+      : await settings.payments();
 
     if (paymentMethods.error) {
       throw new Error(paymentMethods.error);
     }
+
+    // Markets: a Stripe set up for another market's account isn't reused
+    const loaded = market || null;
+
+    if (this._paymentsMarket !== undefined && this._paymentsMarket !== loaded) {
+      this.options.providerStates?.clear();
+    }
+
+    this._paymentsMarket = loaded;
 
     return toSnake(paymentMethods);
   }
@@ -288,8 +327,8 @@ export default class PaymentController {
    * @returns {Promise<Payment[]>}
    */
   // Takes the caller's params: this.params can change while the methods load (two createElements at once)
-  async _createPaymentInstances(callParams) {
-    const paymentMethods = await this._getPaymentMethods();
+  async _createPaymentInstances(callParams, market) {
+    const paymentMethods = await this._getPaymentMethods(market);
     const params = adjustParams(callParams);
 
     return Object.entries(params).reduce((acc, [method, params]) => {

@@ -1,4 +1,23 @@
-import { vaultRequest, toSnake } from './utils';
+import { vaultRequest, toSnake, get } from './utils';
+
+/**
+ * Names the session cart a token is for (`cart_id`), the same way
+ * Payment#withCartId does for intents. None when no cart is loaded; a card
+ * that names its own cart keeps it.
+ *
+ * @param {object} card
+ * @param {object} options
+ * @returns {object}
+ */
+function withCartId(card, options) {
+  if (card.cart_id) {
+    return card;
+  }
+
+  const cartId = get(options, 'api.cart.state.id');
+
+  return cartId ? { ...card, cart_id: cartId } : card;
+}
 
 function methods(options) {
   return {
@@ -42,8 +61,11 @@ function methods(options) {
         throw err;
       }
 
-      // Get a token from the vault
-      const result = await vaultRequest('post', '/tokens', card, options);
+      // Get a token from the vault, for the session cart as payment intents
+      // are, so a store selling through several business entities makes the
+      // token on the account of the entity that later charges it
+      const sent = withCartId(card, options);
+      const result = await vaultRequest('post', '/tokens', sent, options);
       if (result.errors) {
         const param = Object.keys(result.errors)[0];
         const err = new Error(result.errors[param].message || 'Unknown error');
@@ -51,6 +73,12 @@ function methods(options) {
         err.status = 402;
         err.param = param;
         throw err;
+      }
+      // The vault answers with the card it was sent. A cart id this added
+      // isn't part of the card, and the token is often saved as the cart's
+      // billing card, so it's left out of the answer as before.
+      if (sent !== card && result) {
+        delete result.cart_id;
       }
       return result;
     },

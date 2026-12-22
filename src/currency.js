@@ -26,6 +26,31 @@ function methods(api, opt) {
     return { loaded: true, value };
   }
 
+  // Goes back to the session's currency after it refused another one. When
+  // the session can't be read, the currency selected before stays.
+  async function followSession(currency, previous) {
+    let code;
+    try {
+      const session = await api.request('get', '/session');
+      code = session && session.currency;
+    } catch {
+      // Keep the previous currency
+    }
+
+    if (!isCurrencyCode(code)) {
+      code = previous;
+    }
+
+    if (isCurrencyCode(code)) {
+      currency.set(code);
+    } else {
+      // Nothing was selected before: the store's currency applies again
+      currency.code = null;
+      currency.state = null;
+      opt.setCookie('swell-currency', '');
+    }
+  }
+
   return {
     code: null,
     state: null,
@@ -36,9 +61,31 @@ function methods(api, opt) {
     },
 
     async select(currency) {
+      const previous = this.code || opt.getCookie('swell-currency');
       this.set(currency);
 
-      return api.request('put', '/session', { currency });
+      let session;
+      try {
+        session = await api.request('put', '/session', { currency });
+      } catch (err) {
+        // Markets: a cart in a market refuses a currency its market doesn't
+        // sell in, and any change once its payment started. The session keeps
+        // the cart's currency, so prices show in the one the cart charges.
+        if (err.param === 'currency') {
+          await followSession(this, previous);
+        }
+        throw err;
+      }
+
+      if (
+        session &&
+        isCurrencyCode(session.currency) &&
+        session.currency !== this.code
+      ) {
+        this.set(session.currency);
+      }
+
+      return session;
     },
 
     selected() {
