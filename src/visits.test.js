@@ -1,5 +1,6 @@
 import { createHash, webcrypto } from 'node:crypto';
 import api from './api';
+import { createClient } from './storefront';
 import { resetVisitsForTests } from './visits';
 
 const VISITS = 'https://test.swell.store/api/visits';
@@ -203,6 +204,32 @@ describe('visit counts', () => {
         configurable: true,
       });
     }
+  });
+
+  it('says the shopper has a cart from the cart the page read, without the cart summary', async () => {
+    const win = setPage();
+    const client = api.create('test', 'pk_test');
+    await tick();
+    fetch.mockResponseOnce(JSON.stringify({ id: 'cart', item_quantity: 1 }));
+    await client.cart.get();
+    win.history.pushState({}, '', '/cart');
+    await tick();
+    expect(reports().map((r) => r.body.cart)).toEqual([false, true]);
+  });
+
+  it('lets a storefront client turn reporting off', async () => {
+    const transport = { type: 'swell-js-5' };
+    const config = { storeId: 'test', publicKey: 'pk_test' };
+    setPage();
+    createClient(config, { transport, analytics: false });
+    await tick();
+    expect(reports()).toHaveLength(0);
+
+    resetVisitsForTests();
+    setPage();
+    createClient(config, { transport });
+    await tick();
+    expect(reports()).toHaveLength(1);
   });
 
   it('sends nothing with analytics: false, in a frame, on a page Wave serves, or on the server', async () => {

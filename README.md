@@ -144,6 +144,8 @@ To turn it off, for example when the storefront counts visits with its own analy
 
 ```js
 swell.init(storeId, publicKey, { analytics: false });
+// or, per storefront or request:
+createClient(config, { transport, analytics: false });
 ```
 
 ## Deprecated

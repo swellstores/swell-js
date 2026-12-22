@@ -29,7 +29,12 @@ export type StorefrontTransport<C extends 'snake' | 'camel' = 'snake'> = Pick<
 
 export type StorefrontOptions<C extends 'snake' | 'camel'> = Pick<
   InitOptions<C>,
-  'locale' | 'currency' | 'attribution' | 'timeout' | 'previewContent'
+  | 'locale'
+  | 'currency'
+  | 'attribution'
+  | 'timeout'
+  | 'previewContent'
+  | 'analytics'
 > & {
   transport: StorefrontTransport<C>;
   initialCart?: StorefrontCartSeed | undefined;
