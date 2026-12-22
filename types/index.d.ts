@@ -185,6 +185,12 @@ export interface InitOptions<C extends 'snake' | 'camel' = 'snake'> {
    * browser calls the page's origin, on any other page the store's API.
    */
   attribution?: 'auto' | 'wait' | 'off';
+  /** Visit counts: the browser reports each page view (the first, and each
+   * change of address of a single-page app) to the store's API, for the
+   * store's visits and conversion rate. Swell keeps daily totals only and
+   * nothing that names the shopper. `false` turns it off. Default `true`.
+   */
+  analytics?: boolean;
 }
 
 export interface InitOptionsCamel extends InitOptions<'camel'> {

@@ -17,6 +17,7 @@ import locale from './locale';
 import currency, { isCurrencyCode } from './currency';
 import functions from './functions';
 import consent from './consent';
+import { initVisits } from './visits';
 import * as utils from './utils';
 
 /**
@@ -165,6 +166,11 @@ export default function createApi(
 
       observation.init(opt);
       attribution.init();
+      initVisits({ store, key, url, analytics: opt.analytics }, () =>
+        observation.active
+          ? (observation.getSummary()?.item_quantity ?? 0) > 0
+          : false,
+      );
     },
 
     // Backward compatibility
