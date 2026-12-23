@@ -134,6 +134,20 @@ The optional `attribution` setting controls collection.
 
 A headless landing with analytics permission includes the origin, path, five standard UTM tags, origin and path of an external referrer, and click ID names. Marketing permission adds click ID values and supported advertising cookies. The headless visitor cookie lasts 90 days after a write.
 
+## Visit counts
+
+In the browser, swell-js reports each page view to the store's API, so the store's dashboard can show its visits, top pages, traffic sources and conversion rate. It reports the first page once it is shown, and each change of address a single-page app makes with `history.pushState` or back and forward. A change of the query alone, such as a filter, is not a new view.
+
+A report holds the page's address, the previous page and whether the shopper has items in a cart. Swell adds it to daily totals per storefront and keeps nothing that names the shopper, so no cookie or consent is involved. Nothing is sent on the server, inside a frame, or on a page Wave serves, which reports its own views.
+
+To turn it off, for example when the storefront counts visits with its own analytics:
+
+```js
+swell.init(storeId, publicKey, { analytics: false });
+// or, per storefront or request:
+createClient(config, { transport, analytics: false });
+```
+
 ## Deprecated
 
 - `swell.app` (app components rendered by swell-js) is deprecated and will be removed in the next major version. Apps render their components through [`@swell/apps-sdk/components`](https://www.npmjs.com/package/@swell/apps-sdk) instead; hosted checkout mounts payment components at the place `checkout.payment.methods`.

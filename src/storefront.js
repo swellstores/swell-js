@@ -72,6 +72,7 @@ export function createClient(config, options = {}) {
       'locale',
       'currency',
       'previewContent',
+      'analytics',
     ],
     'storefront options',
   );

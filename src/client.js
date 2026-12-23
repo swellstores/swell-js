@@ -17,6 +17,7 @@ import locale from './locale';
 import currency, { isCurrencyCode } from './currency';
 import functions from './functions';
 import consent from './consent';
+import { initVisits } from './visits';
 import * as utils from './utils';
 
 /**
@@ -165,6 +166,15 @@ export default function createApi(
 
       observation.init(opt);
       attribution.init();
+      // Whether the shopper has items in a cart: the cart summary when it's
+      // on, else the cart this page last read or changed (cart.get(),
+      // cart.addItem()...)
+      initVisits({ store, key, url, analytics: opt.analytics }, () => {
+        const known = observation.active
+          ? observation.getSummary()
+          : api.cart?.state;
+        return (known?.item_quantity ?? known?.itemQuantity ?? 0) > 0;
+      });
     },
 
     // Backward compatibility
