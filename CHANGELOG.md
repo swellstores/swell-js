@@ -23,6 +23,7 @@
 
 ### Fixed
 
+- The first cart change works when the shopper's first session arrives after the page was requested, such as from a search the previous page started. swell-js sends the change on the condition that the session has no cart yet, and the gateway refuses it with `cart_session_changed` otherwise. Before, the change was refused with `cart_session_changed` and no request.
 - API requests honor the `timeout` option of `init()` and `create()`: a request that doesn't complete in time, response body included, rejects with `Request timed out after N seconds` (`code: 'timeout'`) instead of waiting forever. Without the option, API requests time out after 60 seconds; card tokenization keeps its 20 seconds. A `timeout` already set for card tokenization now applies to API requests too. The vault's timeout error also gets `code: 'timeout'`.
 - `currency.format()` without an amount returns the currency symbol in locales that put it after the number, such as `de-DE`, instead of `0`.
 - `locale.get()` called before store settings load no longer keeps an empty locale after they load.

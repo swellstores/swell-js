@@ -304,6 +304,86 @@ it.each(['store', 'environment', 'session', 'hidden', 'data', 'changed cart'])(
   },
 );
 
+// A request the previous page started can issue the first session after this
+// page was requested without one.
+describe('when the first session arrives after the page was requested', () => {
+  const calls = () =>
+    fetch.mock.calls.map(([, r]) => [
+      r.method,
+      r.headers['X-Session'],
+      r.headers['Swell-Cart-If-Match'],
+    ]);
+
+  it.each(['swell-session', 'swell-data'])(
+    'sends the first add once, on the condition that the session has no cart (%s)',
+    async (name) => {
+      cookies[name] =
+        name === 'swell-data'
+          ? '{"swell-session":"late:session"}'
+          : 'late:session';
+      const c = client(seed(null));
+      fetch.mockResponseOnce(JSON.stringify(summary(1)));
+      await expect(c.cart.addItem('p')).resolves.toEqual(summary(1));
+      // The gateway reads the packed cookie itself.
+      const sent = name === 'swell-data' ? undefined : 'late:session';
+      expect(calls()).toEqual([['post', sent, 'none']]);
+      expect(c.cart.getSummary()).toEqual(summary(1));
+    },
+  );
+
+  it('leaves the count unknown and makes no request before an action', async () => {
+    cookies['swell-session'] = 'late:session';
+    const c = client(seed(null));
+    const listener = jest.fn();
+    c.cart.subscribe(listener);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(c.cart.getSummary()).toBeUndefined();
+    expect(listener).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not replay an add the gateway refuses because that session has a cart', async () => {
+    cookies['swell-session'] = 'late:session';
+    const c = client(seed(null));
+    fetch.mockResponseOnce(
+      '{"error":{"code":"cart_session_changed","message":"changed"}}',
+      { status: 409 },
+    );
+    await expect(c.cart.addItem('p')).rejects.toMatchObject({
+      code: 'cart_session_changed',
+    });
+    expect(calls()).toEqual([['post', 'late:session', 'none']]);
+    expect(c.cart.getSummary()).toBeUndefined();
+    fetch.mockResponseOnce(JSON.stringify(summary(2)));
+    await c.cart.get();
+    fetch.mockResponseOnce(JSON.stringify(summary(3)));
+    await c.cart.addItem('p');
+    expect(calls().slice(1)).toEqual([
+      ['get', 'late:session', undefined],
+      ['post', 'late:session', 'cart'],
+    ]);
+  });
+
+  it.each(['another session', 'another store'])(
+    'still refuses an empty seed bound to %s without a request',
+    async (which) => {
+      cookies['swell-session'] = 'late:session';
+      const c =
+        which === 'another store'
+          ? swell.create('other', 'pk', {
+              ...opt,
+              url: origin,
+              initialCart: seed(null),
+            })
+          : client(seed(null, 'previous:session'));
+      await expect(c.cart.addItem('p')).rejects.toMatchObject({
+        code: 'cart_session_changed',
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+});
+
 it('uses a same-origin swell-data session and invalidates a second client on a write', async () => {
   cookies['swell-data'] = '{"swell-session":"one:session"}';
   const a = await hydrated(seed(summary(2), 'one:session'));

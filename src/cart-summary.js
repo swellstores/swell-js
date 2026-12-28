@@ -272,32 +272,41 @@ export default function cartSummary(options) {
     }
     const front = new Headers(options.headers).get('Swell-Storefront-Id');
     const stamp = sequence;
-    const value = JSON.stringify([
-      initial.nonce,
-      options.store,
-      options.key,
-      front,
-      initial.apiUrl,
-      location.host.toLowerCase(),
-      credential,
-      cart,
-    ]);
-    const bytes = await globalThis.crypto.subtle.digest(
-      'SHA-256',
-      new TextEncoder().encode(value),
-    );
-    const binding = btoa(String.fromCharCode(...new Uint8Array(bytes)))
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '');
-    if (scope !== check() || stamp !== sequence || initial.binding !== binding)
+    const isBoundTo = async (session) => {
+      const value = JSON.stringify([
+        initial.nonce,
+        options.store,
+        options.key,
+        front,
+        initial.apiUrl,
+        location.host.toLowerCase(),
+        session,
+        cart,
+      ]);
+      const bytes = await globalThis.crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(value),
+      );
+      const binding = btoa(String.fromCharCode(...new Uint8Array(bytes)))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+      return initial.binding === binding;
+    };
+    const matches = await isBoundTo(credential);
+    // A late reply to the previous page can issue the first session after this
+    // page was requested without one. The gateway refuses the write if that
+    // session already has a cart.
+    const isLateSession =
+      !matches && cart === null && credential && (await isBoundTo(null));
+    if (scope !== check() || stamp !== sequence || (!matches && !isLateSession))
       return;
     // On another origin an unreadable cookie cannot establish which shopper the
     // API sees. A full read will resolve it on interaction.
     if (!credential && cart && new URL(options.url).origin !== location.origin)
       return;
     readBeforeWrite = undefined;
-    if (stale || Date.now() > initial.expiresAt + 5000) {
+    if (isLateSession || stale || Date.now() > initial.expiresAt + 5000) {
       expectedCart = cart?.id || 'none';
       return;
     }
