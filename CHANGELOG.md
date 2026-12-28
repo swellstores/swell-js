@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 5.15.0 - 2026-12-28
+
+### Added
+
+- Visit counts: in the browser, swell-js reports each page view to the store's API (`POST /api/visits`): the first page once it is shown, and each change of address of a single-page app (`history.pushState`, back and forward). The report holds the page's address, the previous page and whether the shopper has items in a cart. Swell keeps daily totals per storefront, for the store's visits and conversion rate, and nothing that names the shopper. The cart flag comes from the cart summary when it's on, else from the cart the page last read or changed. Pass `analytics: false` to `init()`, `create()` or `createClient()` to turn it off. Pages Wave serves report their own views, so swell-js sends nothing there.
+- Markets: payment settings are read for the cart's market when the cart has one, and Stripe and PayPal are set up again when that market changes, so a company's own account is used. Card tokens send the cart (`cart_id`), and card setup uses the setup intent's publishable key when it has one. `cart.changeMarket()` and `cart.cancelPayment()` are new; PayPal's cancel and error end a cart's payment lock.
+
+### Changed
+
+- `currency.select()` goes back to the session's currency when the session refuses the one chosen.
+- PayPal's SDK loads again when the currency or the merchant changes.
+
+### Fixed
+
+- The first cart change works when the shopper's first session arrives after the page was requested, such as from a search the previous page started. swell-js sends the change on the condition that the session has no cart yet, and the gateway refuses it with `cart_session_changed` otherwise. Before, the change was refused with `cart_session_changed` and no request.
+
+## 5.13.0 to 5.14.1
 
 ### Added
 
@@ -8,7 +24,6 @@
 - `cart.getSummary()` and `cart.subscribe()` let a storefront show an item count from `initialCart` without fetching the full cart.
 - `cart.submitOrder()` takes an optional input, sent as the body of `POST /cart/order`. A store whose custom checkout requires a CAPTCHA for Frontend API orders needs `{ captcha_token }` (`{ captchaToken }` with `useCamelCase`), a Cloudflare Turnstile token.
 
-- Visit counts: in the browser, swell-js reports each page view to the store's API (`POST /api/visits`): the first page once it is shown, and each change of address of a single-page app (`history.pushState`, back and forward). The report holds the page's address, the previous page and whether the shopper has items in a cart. Swell keeps daily totals per storefront, for the store's visits and conversion rate, and nothing that names the shopper. The cart flag comes from the cart summary when it's on, else from the cart the page last read or changed. Pass `analytics: false` to `init()`, `create()` or `createClient()` to turn it off. Pages Wave serves report their own views, so swell-js sends nothing there.
 - `attribution: 'auto' | 'wait' | 'off'` controls automatic collection of ad attribution. The banner can submit an explicit choice in all three modes. `off` makes no attribution request and sends no `X-Visitor` header, whatever the store's setting.
 - `consent.set()` resolves with `saved`: `true` when the gateway stored the choice, `false` together with `capture: false` when Swell records nothing for the request (capture is disabled, the page is on the store's custom domain, or the request comes from a crawler).
 
@@ -23,7 +38,6 @@
 
 ### Fixed
 
-- The first cart change works when the shopper's first session arrives after the page was requested, such as from a search the previous page started. swell-js sends the change on the condition that the session has no cart yet, and the gateway refuses it with `cart_session_changed` otherwise. Before, the change was refused with `cart_session_changed` and no request.
 - API requests honor the `timeout` option of `init()` and `create()`: a request that doesn't complete in time, response body included, rejects with `Request timed out after N seconds` (`code: 'timeout'`) instead of waiting forever. Without the option, API requests time out after 60 seconds; card tokenization keeps its 20 seconds. A `timeout` already set for card tokenization now applies to API requests too. The vault's timeout error also gets `code: 'timeout'`.
 - `currency.format()` without an amount returns the currency symbol in locales that put it after the number, such as `de-DE`, instead of `0`.
 - `locale.get()` called before store settings load no longer keeps an empty locale after they load.
