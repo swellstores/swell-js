@@ -4,6 +4,11 @@ on:
   release:
     types: [created]
 
+permissions:
+  contents: read
+  # npm knows the job by this, without a token: the package names it as its trusted publisher
+  id-token: write
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -21,5 +26,3 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
       - run: npm ci
       - run: npm publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
